@@ -87,7 +87,7 @@ _FILM_DEFAULTS = dict(coherent=True, optimize=True, needle=True,
                       roughness=0.0, rough_type=0, inhomogen=False,
                       inh_delta=0.1, interface=False,
                       interface_thickness=0.0,
-                      gradient=None)
+                      gradient=None, interlayer=None)
 
 _EMA_RULE_NAMES = ("Bruggeman", "MaxwellGarnett", "Looyenga",
                    "Lichtenecker", "MoriTanaka", "PowerLaw")
@@ -120,7 +120,56 @@ def _norm_gradient(g, film_name, wl, film_nk):
             "library to resolve a bare name; the host is the film itself "
             "(material_a defaults to the film's own name)."
         )
-    ema = g.get("ema", "Bruggeman")
+    ema = _norm_ema(g.get("ema", "Bruggeman"), film_name)
+    nk_b = _eval_nk(mb, wl)
+    if np.array_equal(nk_b, film_nk):
+        raise ValueError(
+            f"film {film_name!r}: gradient materials are identical "
+            "(the film's own nk IS material_b's) - a gradient of a material "
+            "with itself is a spec bug; single-material drift is inhomogen."
+        )
+    mode = _norm_mode(g, film_name, "gradient", required=True)
+    g["ema"] = ema
+    g["mode"] = mode
+    g["material_a"] = g.get("material_a", film_name)
+    g["material_b"] = g.get("b_name", f"{film_name}~b")
+    g["nk_b"] = [(float(z.real), float(z.imag)) for z in nk_b]
+    return g
+
+
+def _norm_interlayer(v, film_name):
+    """Shape one film's ``interlayer`` flag into the native dict.
+
+    ``True`` is the default profile: a linear FixedSpan from the film above
+    (``f = 0``) to the film below (``f = 1``), Bruggeman. A mapping takes
+    the gradient vocabulary without the materials (they are the
+    neighbours): ``ema``, ``f_start``/``f_end`` or ``rate`` (with
+    ``ref_thickness``, ``f_min``, ``f_max``), ``sublayers``.
+    """
+    if v is True:
+        v = {}
+    if not isinstance(v, Mapping):
+        raise TypeError(
+            f"film {film_name!r}: interlayer must be True or a mapping of its profile."
+        )
+    g = dict(v)
+    for key in ("material_a", "material_b", "b_name"):
+        if key in g:
+            raise ValueError(
+                f"film {film_name!r}: an interlayer takes its materials from its "
+                f"neighbours; drop {key!r}."
+            )
+    unknown = set(g) - {"ema", "f_start", "f_end", "rate", "ref_thickness",
+                        "f_min", "f_max", "sublayers"}
+    if unknown:
+        raise ValueError(f"film {film_name!r}: unknown interlayer keys {sorted(unknown)}.")
+    mode = _norm_mode(g, film_name, "interlayer", required=False)
+    return {"ema": _norm_ema(g.get("ema", "Bruggeman"), film_name),
+            "mode": mode, "sublayers": g.get("sublayers")}
+
+
+def _norm_ema(ema, film_name):
+    """A mixing rule: a rule name, or a one-key ``{name: params}`` map."""
     if isinstance(ema, str):
         if ema not in _EMA_RULE_NAMES:
             raise ValueError(
@@ -143,20 +192,21 @@ def _norm_gradient(g, film_name, wl, film_nk):
             raise ValueError(f"film {film_name!r}: ema params must be a mapping.")
     else:
         raise TypeError(f"film {film_name!r}: ema must be a name or a one-key mapping.")
-    nk_b = _eval_nk(mb, wl)
-    if np.array_equal(nk_b, film_nk):
-        raise ValueError(
-            f"film {film_name!r}: gradient materials are identical "
-            "(the film's own nk IS material_b's) - a gradient of a material "
-            "with itself is a spec bug; single-material drift is inhomogen."
-        )
-    # F1.2: the profile mode - exactly one slope spelling (A9.2: two
-    # slope-like keys are refused, no silent precedence).
+    return ema
+
+
+def _norm_mode(g, film_name, what, required):
+    """The profile mode of a gradient-like flag (``what`` names it).
+
+    F1.2: exactly one slope spelling (A9.2: two slope-like keys are
+    refused, no silent precedence). Without either, ``required`` refuses;
+    otherwise the default is the full FixedSpan ``0 -> 1``.
+    """
     has_rate = "rate" in g
     has_f_end = "f_end" in g
     if has_rate and has_f_end:
         raise ValueError(
-            f"film {film_name!r}: gradient: 'rate' and 'f_end' are the same "
+            f"film {film_name!r}: {what}: 'rate' and 'f_end' are the same "
             "slope - give one."
         )
     if has_rate:
@@ -169,20 +219,17 @@ def _norm_gradient(g, film_name, wl, film_nk):
         }}
         for key in ("rate", "ref_thickness", "f_min", "f_max", "f_start"):
             if key in mode["RateCapped"] and not isinstance(mode["RateCapped"][key], (int, float)):
-                raise TypeError(f"film {film_name!r}: gradient {key} must be a number.")
+                raise TypeError(f"film {film_name!r}: {what} {key} must be a number.")
     elif has_f_end:
         mode = {"FixedSpan": {"f_start": g.get("f_start", 0.0), "f_end": g["f_end"]}}
-    else:
+    elif required:
         raise ValueError(
-            f"film {film_name!r}: gradient requires 'f_end' (FixedSpan) or "
+            f"film {film_name!r}: {what} requires 'f_end' (FixedSpan) or "
             "'rate' (RateCapped)."
         )
-    g["ema"] = ema
-    g["mode"] = mode
-    g["material_a"] = g.get("material_a", film_name)
-    g["material_b"] = g.get("b_name", f"{film_name}~b")
-    g["nk_b"] = [(float(z.real), float(z.imag)) for z in nk_b]
-    return g
+    else:
+        mode = {"FixedSpan": {"f_start": g.get("f_start", 0.0), "f_end": 1.0}}
+    return mode
 
 
 def _film_dicts(layers, names, wl, film_flags=None, per_film_flags=None):
@@ -203,8 +250,20 @@ def _film_dicts(layers, names, wl, film_flags=None, per_film_flags=None):
     the last IS ``f_end``); any other gradient film homogenizes to the
     EMA at ``f_mid`` with a warning (R4 - a gradient film has no base
     index to flip to).
+
+    The ``interlayer`` flag (per film only) makes a film a gradient
+    interlayer: give ``None`` as its material and ``True`` or a profile
+    mapping (``ema``, ``f_start``/``f_end`` or ``rate``, ``sublayers``)
+    as the flag. Its gradient runs from the film above to the film below,
+    and its thickness is taken from both in proportion to theirs when the
+    stack is built, never more than the two hold together (it is cut down
+    to that). It never hosts a needle.
     """
     flags = dict(film_flags or {})
+    if "interlayer" in flags:
+        raise TypeError(
+            "interlayer is a per-film flag (per_film_flags); it cannot apply to every film."
+        )
     if "rough_val" in flags:
         flags["roughness"] = flags.pop("rough_val")
     unknown = set(flags) - set(_FILM_DEFAULTS)
@@ -222,6 +281,32 @@ def _film_dicts(layers, names, wl, film_flags=None, per_film_flags=None):
         if unknown:
             raise TypeError(f"film {nm!r}: unknown flags {sorted(unknown)}.")
         fd.update(local)
+        interlayer = fd["interlayer"]
+        if interlayer is not None and interlayer is not False:
+            # A gradient interlayer names no material: its entry's material
+            # is None (anything else is refused, so a real material is never
+            # silently dropped), and its profile runs between its neighbours.
+            if mat is not None:
+                raise ValueError(
+                    f"film {nm!r}: an interlayer takes its materials from its "
+                    "neighbours; give None as its material."
+                )
+            row = {
+                "name": str(nm), "nk": np.zeros(0, dtype=np.complex128),
+                "d_nm": float(d),
+                "coherent": bool(fd["coherent"]),
+                "roughness": float(fd["roughness"]),
+                "rough_type": int(fd["rough_type"]),
+                "inhomogen": bool(fd["inhomogen"]),
+                "inh_delta": float(fd["inh_delta"]),
+                "interface": bool(fd["interface"]),
+                "interface_thickness": float(fd["interface_thickness"]),
+                "optimize": bool(fd["optimize"]),
+                "needle": False,
+                "interlayer": _norm_interlayer(interlayer, str(nm)),
+            }
+            out.append(row)
+            continue
         row_nk = _eval_nk(mat, wl)
         row = {
             "name": str(nm), "nk": row_nk, "d_nm": float(d),

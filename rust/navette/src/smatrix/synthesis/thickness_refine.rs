@@ -50,6 +50,21 @@ impl ThicknessParam {
         }
     }
 
+    /// Is this a gradient interlayer's width or one of its neighbours'
+    /// rows? Their floor is zero under every thin-layer policy: the
+    /// interlayer may consume its neighbours, and an interlayer squeezed to
+    /// nothing is still there to grow back. With the three rows each `>= 0`
+    /// the search covers exactly the stored designs whose interlayer is not
+    /// cut (`d_g <= d_a + d_b`), the bound refreshed at every step.
+    pub(crate) fn in_interlayer(&self, stack: &DesignStack) -> bool {
+        match self {
+            ThicknessParam::Row(i) => stack.row_in_interlayer(*i),
+            ThicknessParam::Span { rows, .. } => {
+                rows.first().is_some_and(|&r| stack.row_in_interlayer(r))
+            }
+        }
+    }
+
     /// A4: the parameter's closed interval, when every contributing row has
     /// a material interval.
     ///
@@ -92,7 +107,14 @@ pub(crate) fn thickness_params(stack: &DesignStack) -> Vec<ThicknessParam> {
         if stack.span_is_scalable(sp) {
             let rows: Vec<usize> = (sp.bulk_start..sp.end).collect();
             let d0: f64 = rows.iter().map(|&r| films[r].d_nm).sum();
-            let fractions: Vec<f64> = rows.iter().map(|&r| films[r].d_nm / d0).collect();
+            // A span of empty rows (a gradient interlayer its neighbours
+            // squeezed to nothing) has no fractions to freeze; its rows are
+            // equal steps of the profile, so it grows back evenly.
+            let fractions: Vec<f64> = if d0 > 0.0 {
+                rows.iter().map(|&r| films[r].d_nm / d0).collect()
+            } else {
+                vec![1.0 / rows.len() as f64; rows.len()]
+            };
             params.push(ThicknessParam::Span { rows, fractions });
         } else {
             for r in sp.bulk_start..sp.end {

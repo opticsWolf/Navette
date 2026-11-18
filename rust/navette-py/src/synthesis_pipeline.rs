@@ -210,6 +210,34 @@ pub(crate) struct PyFilmInput<'a> {
     /// gradient transport; `nk_b` rides the dict, Python-evaluated.
     #[pyo3(default)]
     gradient: Option<PyGradientInput>,
+    /// Absent (or `None`) = not an interlayer. Present: the film is a
+    /// gradient interlayer whose profile is this template (no materials:
+    /// they are its neighbours), and its `nk` is ignored.
+    #[pyo3(default)]
+    interlayer: Option<PyInterlayerInput>,
+}
+
+/// The interlayer film-dict fields: a gradient profile without endpoints.
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+#[derive(Clone)]
+pub(crate) struct PyInterlayerInput {
+    mode: PyGradMode,
+    #[pyo3(default)]
+    sublayers: Option<u32>,
+    ema: PyEma,
+}
+
+/// The interlayer template the core reads (endpoint names left empty).
+fn interlayer_spec(g: PyInterlayerInput) -> navette::structure::GradientSpec {
+    navette::structure::GradientSpec {
+        material_a: String::new(),
+        material_b: String::new(),
+        ema: g.ema.0,
+        mode: g.mode.0,
+        shape: navette::structure::ProfileShape::Linear,
+        sublayers: g.sublayers,
+    }
 }
 
 /// The gradient film-dict fields (A5). `material_a` must name the film
@@ -422,6 +450,7 @@ pub(crate) fn assemble_design(
             optimize: f.optimize,
             needle: f.needle,
             gradient: f.gradient.clone().map(gradient_json),
+            interlayer: f.interlayer.clone().map(interlayer_spec),
         })
         .collect();
     let gm: std::collections::HashMap<String, navette::structure::Group> = groups
@@ -545,6 +574,7 @@ pub(crate) fn run_design(
             optimize: f.optimize,
             needle: f.needle,
             gradient: f.gradient.clone().map(gradient_json),
+            interlayer: f.interlayer.clone().map(interlayer_spec),
         })
         .collect();
     let gm: std::collections::HashMap<String, navette::structure::Group> = groups
@@ -848,6 +878,35 @@ impl PyDesignStack {
             .films()
             .iter()
             .map(|l| layer_dict(py, l).map(|d| d.unbind()))
+            .collect()
+    }
+
+    /// The gradient interlayers, one dict each: its name and rows
+    /// (`rows`, `upper_row`, `lower_row`, the neighbours' materials), the
+    /// emitted thicknesses (`width_nm`, `upper_nm`, `lower_nm`: what the
+    /// solver sees) and the stored values they stand for (`stored_nm`,
+    /// `stored_upper_nm`, `stored_lower_nm`: the interlayer and its
+    /// neighbours as a design names them, before the cut).
+    fn interlayers(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> {
+        self.inner
+            .interlayers()
+            .into_iter()
+            .map(|r| {
+                let d = PyDict::new(py);
+                d.set_item("name", r.name)?;
+                d.set_item("rows", r.rows)?;
+                d.set_item("upper_row", r.upper_row)?;
+                d.set_item("lower_row", r.lower_row)?;
+                d.set_item("upper_material", r.upper_material)?;
+                d.set_item("lower_material", r.lower_material)?;
+                d.set_item("width_nm", r.width_nm)?;
+                d.set_item("upper_nm", r.upper_nm)?;
+                d.set_item("lower_nm", r.lower_nm)?;
+                d.set_item("stored_nm", r.stored_nm)?;
+                d.set_item("stored_upper_nm", r.stored_upper_nm)?;
+                d.set_item("stored_lower_nm", r.stored_lower_nm)?;
+                Ok(d.unbind())
+            })
             .collect()
     }
 

@@ -5,6 +5,73 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [Unreleased] - gradient interlayers
+
+A gradient interlayer is a new layer type (`LayerType::Interlayer`,
+`layer_type = 3`) that sits between two films and names no material of its
+own. Its gradient runs from the film above it to the film below it, and its
+width is carved out of both of them in proportion to their thickness:
+with neighbours `a` and `b` and interlayer `g`, the stack gets
+`a - g·a/(a+b)`, `g`, `b - g·b/(a+b)`. The three together never exceed
+`a + b`. The stored values stay as written. An interlayer stored thicker
+than its neighbours together is cut down to their sum when the stack is
+built, with a warning, and the neighbours go to zero thickness but stay in
+the stack.
+
+### Added
+
+- `LayerType::Interlayer` (Rust) and `LayerType.INTERLAYER` (Python), with
+  the cut and its inverse in `structure::interlayer`. The cut runs in
+  `Structure::expand` on the final thicknesses: group factors applied and,
+  with errors on, every entry's error drawn first (floored at 0). An
+  interlayer therefore never exceeds its drawn neighbours. Each entry's n/k
+  error is drawn up front as well, and the gradient's ends are the
+  neighbours' emitted spectra: group-scaled and carrying the neighbours'
+  own draws. There is no second draw of their groups, so the end rows
+  match the films they touch. Sequences without an interlayer keep their
+  old draw stream. No error channel varies the gradient profile itself. Chains of interlayers are cut
+  top-down in authored order.
+- Inverted runs and blocks take interlayers. The gradient still runs from
+  the authored upper film to the authored lower one, so the turned stack is
+  the forward one row for row in reverse.
+- Multi-environment requests take interlayers in design and fixed
+  segments, forward or inverted copies. Both neighbours must be films of
+  the interlayer's own segment. Turned copies are re-emitted from the
+  stored values with the primary's sublayer count. Boundary loci on an
+  interlayer's planes refuse insertion.
+- An interlayer's `gradient` is an optional template: kernel, profile mode
+  and sublayer count, with empty endpoint names (default: `FixedSpan`
+  0 → 1, Bruggeman). Naming a material that is not a neighbour is refused.
+- Synthesis: `per_film_flags={"G": {"interlayer": True}}` (or a profile
+  mapping: `ema`, `f_start`/`f_end` or `rate`, `f_min`, `f_max`,
+  `ref_thickness`, `sublayers`) on a film given `None` as its material, in
+  `stack_from_layers`, `run_needle` and the flat `ArrayFilm` path. Config
+  documents take `layer_type: 3` rows.
+- `DesignStack.interlayers()` reports each interlayer's rows, its two
+  neighbour rows and materials, and the current and stored thicknesses.
+
+### Synthesis semantics
+
+- The optimiser moves the physical rows (upper neighbour, interlayer,
+  lower neighbour, each ≥ 0). That set is exactly the stored values with
+  `g ≤ a + b`, so the cut is the bound. The stored values are recovered with
+  `interlayer_stored`, bottom-up for chains.
+- The interlayer and its neighbours are never removed (cleanup, the clamp
+  sweep, `remove_film`). Their floor is 0 under every thin-layer policy.
+- No film or boundary needle is inserted next to an interlayer. A needle
+  may split a neighbour, and the interlayer then binds to the adjacent
+  piece.
+
+### Limits (v1)
+
+- The neighbours must be plain coherent films: not graded, no interface,
+  not themselves interlayers.
+- The fit path treats interlayer rows like any other derived rows.
+- The program state schema is not bumped: an older reader refuses
+  `layer_type = 3` loudly.
+- When the neighbours are consumed to zero, the reported stored split
+  between them is even, because the rows no longer carry the ratio.
+
 ## [0.11.0] - native A4 material bounds
 
 A4 moves per-material thickness bounds, pin semantics and insertion grammar

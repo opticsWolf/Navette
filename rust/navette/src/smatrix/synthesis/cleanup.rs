@@ -68,7 +68,7 @@ pub fn remove_thin_layers<C: DesignContext + ?Sized>(
                 l.optimize
                     && l.d_nm < threshold
                     && stack.span_of_row(*i).is_singleton_bulk()
-                    && stack.removal_keeps_edges(stack.span_index_of_row(*i))
+                    && stack.removal_allowed(stack.span_index_of_row(*i))
             })
             .map(|(i, _)| i)
             .collect();

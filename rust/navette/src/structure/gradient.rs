@@ -81,9 +81,14 @@ pub enum GradientMode {
 #[serde(deny_unknown_fields)]
 pub struct GradientSpec {
     /// Host material (provider key); the `f = 0` endpoint. Names the same
-    /// provider the layer's own material resolves through.
+    /// provider the layer's own material resolves through. Optional on
+    /// the serde doors only for an interlayer, which fills it from its
+    /// upper neighbour (an empty name anywhere else is refused).
+    #[serde(default)]
     pub material_a: String,
-    /// Inclusion material (provider key); the `f = 1` endpoint.
+    /// Inclusion material (provider key); the `f = 1` endpoint. An
+    /// interlayer fills it from its lower neighbour.
+    #[serde(default)]
     pub material_b: String,
     /// Mixing kernel (A6: the whole `MixRule` enum rides along, all six
     /// variants work on day one, parameters live in the variants).
@@ -260,6 +265,13 @@ impl GradientSpec {
                 "gradient and inhomogen are both set: two profile engines on \
                  one layer. Single-material drift = inhomogen alone; a mixture \
                  profile = gradient alone - set one."
+                    .to_string(),
+            );
+        }
+        if self.material_a.is_empty() || self.material_b.is_empty() {
+            return Some(
+                "gradient material_a and material_b must both be named; only an \
+                 interlayer (layer_type 3) takes its materials from its neighbours."
                     .to_string(),
             );
         }

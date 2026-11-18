@@ -198,13 +198,25 @@ impl LayerRow {
             return Err("interface_thickness_nm must be >= 0.".to_string());
         }
         match self.layer_type {
-            0..=2 => {}
-            t => return Err(format!("layer_type must be 0, 1 or 2 (got {t}).")),
+            0..=3 => {}
+            t => return Err(format!("layer_type must be 0, 1, 2 or 3 (got {t}).")),
         }
         // F1.5: the gradient spec's own rule surface (one source, N5) -
         // the same checks the Layer constructor's gate runs, at the
-        // config door where the layer does not exist yet.
-        if let Some(g) = &self.gradient {
+        // config door where the layer does not exist yet. An interlayer's
+        // template leaves its endpoints to its neighbours.
+        let mut gradient = self.gradient.clone();
+        if self.layer_type == 3 {
+            let g = gradient
+                .get_or_insert_with(crate::structure::interlayer::default_interlayer_gradient);
+            if g.material_a.is_empty() {
+                g.material_a = "<upper neighbour>".to_string();
+            }
+            if g.material_b.is_empty() {
+                g.material_b = "<lower neighbour>".to_string();
+            }
+        }
+        if let Some(g) = &gradient {
             for issue in g.issues() {
                 if issue.is_error() {
                     return Err(issue.message);
@@ -522,6 +534,12 @@ fn layer_from_row(
     prefix: Option<&str>,
 ) -> Result<Layer, String> {
     let code = px(&row.material_code, prefix);
+    if row.layer_type == 3 {
+        // A gradient interlayer names no material; its code is its name.
+        let mut layer = Layer::film(row.thickness_nm, &code);
+        apply_layer_fields(&mut layer, row)?;
+        return Ok(layer);
+    }
     if let Some(p) = provider
         && !p.contains(&code)
     {
@@ -541,7 +559,11 @@ fn layer_from_row(
 }
 
 fn apply_layer_fields(layer: &mut Layer, row: &LayerRow) -> Result<(), String> {
-    layer.layer_type = LayerType::Film;
+    layer.layer_type = if row.layer_type == 3 {
+        LayerType::Interlayer
+    } else {
+        LayerType::Film
+    };
     apply_row(layer, row)
 }
 

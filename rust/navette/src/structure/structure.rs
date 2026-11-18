@@ -79,7 +79,10 @@ impl Structure {
             // The per-layer numeric rules live on `Layer` (one source of truth for
             // every door that builds one); the wording here is unchanged.
             issues.extend(layer.property_issues(&format!("Layer {i} ({})", layer.material)));
+            // An interlayer names no material (its gradient runs between its
+            // neighbours), so the provider is not asked for one.
             if let Some(p) = provider
+                && layer.layer_type != crate::structure::LayerType::Interlayer
                 && !p.contains(layer.material.as_str())
             {
                 issues.push(ValidationIssue::error(format!(

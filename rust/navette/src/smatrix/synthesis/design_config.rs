@@ -738,8 +738,8 @@ pub(crate) fn split_and_build_films(
         match row.layer_type {
             0 => ambient_rows.push(*row),
             2 => substrate_rows.push(*row),
-            1 => film_rows.push((name, *row)),
-            t => return Err(format!("layer_type must be 0, 1 or 2 (got {t})")),
+            1 | 3 => film_rows.push((name, *row)),
+            t => return Err(format!("layer_type must be 0, 1, 2 or 3 (got {t})")),
         }
     }
     if ambient_rows.len() > 1 {
@@ -769,9 +769,18 @@ pub(crate) fn split_and_build_films(
                 "duplicate film material code {name:?} (film names key the nk table)"
             ));
         }
-        resolve(name)?; // fail fast with the code in the message
+        // An interlayer (layer_type 3) names no material: its code is its
+        // name, and its gradient runs between the films around it.
+        let interlayer = row.layer_type == 3;
+        if !interlayer {
+            resolve(name)?; // fail fast with the code in the message
+        }
         let mut layer = Layer::film(row.thickness_nm, name);
-        layer.layer_type = LayerType::Film;
+        layer.layer_type = if interlayer {
+            LayerType::Interlayer
+        } else {
+            LayerType::Film
+        };
         apply_flag_map(&mut layer, ctx.film_flags)?;
         apply_row(&mut layer, row)?;
         if let Some(over) = ctx.per_film_flags.get(&row.material_code) {
@@ -810,7 +819,7 @@ pub(crate) fn split_and_build_films(
         // surface the ArrayFilm driver runs at assemble_stack) - the
         // expand-time checks still fire, but a bad kernel parameter is
         // easier to act on before a stack exists.
-        if row.gradient.is_some() {
+        if row.gradient.is_some() || interlayer {
             let issues = layer.property_issues(&format!("film {:?}", row.material_code));
             crate::structure::validation::ValidationIssue::gate(&issues, ctx.gate_label)?;
         }
@@ -1468,5 +1477,41 @@ mod tests {
             .insert("gradient".to_string(), grad);
         let err = serde_json::from_value::<LayerRow>(v).unwrap_err();
         assert!(err.to_string().contains("unknown field"), "got: {err}");
+    }
+
+    /// A layer_type 3 row is an interlayer: it names no library
+    /// material, takes a gradient template without endpoint names, is
+    /// cut down at construction, and stays out of the default pool.
+    #[test]
+    fn an_interlayer_row_builds_between_its_neighbours() {
+        use crate::structure::gradient::GradientSpec;
+        let wl = vec![500.0, 600.0];
+        let mut g = film("G", 300.0);
+        g.layer_type = 3;
+        g.gradient = Some(GradientSpec::fixed_span("", "", 0.0, 1.0));
+        let r = req(vec![film("L", 60.0), g, film("H", 40.0)]);
+        let (stack, pool, warnings) = build_design(&r, &wl).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("cut down"), "{}", warnings[0]);
+        let total: f64 = stack.films().iter().map(|f| f.d_nm).sum();
+        assert!((total - 100.0).abs() < 1e-9);
+        let rep = stack.interlayers();
+        assert_eq!(rep.len(), 1);
+        assert_eq!(rep[0].upper_material, "L");
+        assert_eq!(rep[0].lower_material, "H");
+        let labels: Vec<&str> = pool.iter().map(|m| m.material.as_ref()).collect();
+        assert_eq!(labels, ["L", "H"]);
+
+        // Without neighbours on both sides it is refused.
+        let mut edge = film("G", 10.0);
+        edge.layer_type = 3;
+        let err = build_design(&req(vec![edge, film("H", 40.0)]), &wl).unwrap_err();
+        assert!(err.contains("interlayer"), "{err}");
+
+        // A plain gradient row still needs its endpoint names.
+        let mut plain = film("L", 50.0);
+        plain.gradient = Some(GradientSpec::fixed_span("", "", 0.0, 1.0));
+        let err = build_design(&req(vec![plain]), &wl).unwrap_err();
+        assert!(err.contains("interlayer"), "{err}");
     }
 }

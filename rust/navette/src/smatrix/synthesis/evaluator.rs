@@ -986,7 +986,11 @@ impl SmatrixContext {
             let (lo, hi) = p
                 .bounds(stack)
                 .map_or((0.0, self.clamp_max_nm), |(lo, hi)| (lo.max(0.0), hi));
-            let lo = if clamp_up { lo.max(policy_floor) } else { 0.0 };
+            let lo = if clamp_up && !p.in_interlayer(stack) {
+                lo.max(policy_floor)
+            } else {
+                0.0
+            };
             if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
                 return Err(format!(
                     "thickness bounds: parameter interval [{lo}, {hi}] nm is empty or non-finite (material bounds and the global clamps disagree)"

@@ -681,6 +681,15 @@ impl MaterialPool {
             return Ok(false);
         }
         let neighbours = [b.checked_sub(1), (b < n).then_some(b)];
+        // A gradient interlayer's neighbours are its materials: nothing
+        // goes between them and it (a needle splits a neighbour instead).
+        if neighbours
+            .into_iter()
+            .flatten()
+            .any(|row| stack.span_is_interlayer(stack.span_index_of_row(row)))
+        {
+            return Ok(false);
+        }
         for row in neighbours.into_iter().flatten() {
             let sp = stack.spans()[stack.span_index_of_row(row)];
             if !sp.is_singleton_bulk() {
@@ -727,6 +736,11 @@ impl MaterialPool {
         places: &[Vec<GapPlace>],
         m: usize,
     ) -> Result<bool, String> {
+        // A gradient interlayer's neighbours are its materials: nothing goes
+        // between them and it (a needle splits a neighbour instead).
+        if envs.gap_touches_interlayer(gap) {
+            return Ok(false);
+        }
         let needle = &self.materials[m];
         let (above, below) = envs.gap_neighbours(gap);
         let design: Vec<usize> = [above, below].into_iter().flatten().collect();

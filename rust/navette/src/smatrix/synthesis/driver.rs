@@ -48,6 +48,12 @@ pub struct ArrayFilm {
     /// inclusion spectrum (`nk_b`) Python-side; the host is expected to
     /// name the film itself, whose nk is already registered.
     pub gradient: Option<crate::structure::gradient::GradientJson>,
+    /// `Some(template)` makes this film a gradient interlayer: it names
+    /// no material (`nk` is ignored and may be empty), its gradient runs
+    /// from the film above to the film below, and its width comes out of
+    /// both at assembly (see [`crate::structure::interlayer`]). The
+    /// template's endpoint names are left empty.
+    pub interlayer: Option<crate::structure::gradient::GradientSpec>,
 }
 
 /// One needle pool material: a label and its evaluated nk on the grid.
@@ -99,7 +105,7 @@ pub fn assemble_stack(
                 f.name
             ));
         }
-        if f.nk.len() != wavelengths.len() {
+        if f.interlayer.is_none() && f.nk.len() != wavelengths.len() {
             return Err(format!(
                 "film {:?}: nk length {} != {} wavelengths",
                 f.name,
@@ -127,6 +133,23 @@ pub fn assemble_stack(
         layer.interface_thickness = f.interface_thickness;
         layer.optimize = f.optimize;
         layer.needle = f.needle;
+        if let Some(template) = &f.interlayer {
+            if f.gradient.is_some() {
+                return Err(format!(
+                    "film {:?}: an interlayer carries its profile in 'interlayer', not \
+                     'gradient'",
+                    f.name
+                ));
+            }
+            layer.layer_type = LayerType::Interlayer;
+            layer.needle = false;
+            layer.gradient = Some(template.clone());
+            let issues = layer.property_issues(&format!("film {:?}", f.name));
+            crate::structure::validation::ValidationIssue::gate(&issues, "assemble_stack")?;
+            film_warnings.extend(issues.iter().map(|i| i.message.clone()));
+            design.push(layer);
+            continue;
+        }
         if let Some(grad) = &f.gradient {
             // A5: nk_b must ride the film dict (never a fallback to the
             // film's own nk - a half-mixture is worse than a refusal),
@@ -668,6 +691,7 @@ mod tests {
                 optimize: true,
                 needle: true,
                 gradient: None,
+                interlayer: None,
             },
             ArrayFilm {
                 name: "H".to_string(),
@@ -683,6 +707,7 @@ mod tests {
                 optimize: true,
                 needle: true,
                 gradient: None,
+                interlayer: None,
             },
         ]
     }

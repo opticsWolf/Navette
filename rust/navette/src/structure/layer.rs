@@ -299,7 +299,34 @@ impl Layer {
         // Gradient profile (F1.1): the self-contained checks come from
         // the spec itself (one rule surface, N5); the provider-existence
         // check needs the provider and lives at the two provider doors.
-        if let Some(g) = &self.gradient {
+        // An interlayer names no material: its template is checked with
+        // stand-in endpoints (the neighbours fill them at expansion, where
+        // the shape checks that need the neighbours run).
+        let interlayer_template;
+        let gradient = if self.layer_type == crate::structure::enums::LayerType::Interlayer {
+            if self.inhomogen || self.interface || !self.coherent {
+                issues.push(bad(
+                    "An interlayer must be coherent, without inhomogen and without an \
+                     interface slice."
+                        .to_string(),
+                ));
+            }
+            let mut g = self
+                .gradient
+                .clone()
+                .unwrap_or_else(crate::structure::interlayer::default_interlayer_gradient);
+            if g.material_a.is_empty() {
+                g.material_a = "<upper neighbour>".to_string();
+            }
+            if g.material_b.is_empty() {
+                g.material_b = "<lower neighbour>".to_string();
+            }
+            interlayer_template = Some(g);
+            interlayer_template.as_ref()
+        } else {
+            self.gradient.as_ref()
+        };
+        if let Some(g) = gradient {
             for issue in g.issues() {
                 let is_err = issue.is_error();
                 let m = issue.message;

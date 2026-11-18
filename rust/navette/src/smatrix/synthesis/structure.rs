@@ -491,6 +491,119 @@ impl DesignStack {
             && (sid + 1 != n || ok(&self.edges.inner, sid.checked_sub(1)))
     }
 
+    /// May span `sid` be removed? Its removal must keep both edges allowed
+    /// ([`Self::removal_keeps_edges`]), and it must not be a gradient
+    /// interlayer or one of an interlayer's neighbours: the interlayer's
+    /// materials ARE its neighbours, so removing either would change what
+    /// it is made of. A neighbour the interlayer consumed stays as a row
+    /// of zero thickness.
+    pub(crate) fn removal_allowed(&self, sid: usize) -> bool {
+        self.removal_keeps_edges(sid) && !self.span_in_interlayer(sid)
+    }
+
+    // -- gradient interlayers --------------------------------------------------
+
+    /// Is span `sid` a gradient interlayer? Its recipe carries the
+    /// interlayer carrier; no mutator alters an interlayer's rows, so the
+    /// recipe stays with it.
+    pub(crate) fn span_is_interlayer(&self, sid: usize) -> bool {
+        spans_interlayer(&self.recipes, sid)
+    }
+
+    /// The gradient template of interlayer span `sid`, its endpoint names
+    /// cleared (they are its neighbours', resolved wherever it is emitted
+    /// again). `None` when the span is no interlayer.
+    pub(crate) fn interlayer_template(
+        &self,
+        sid: usize,
+    ) -> Option<crate::structure::gradient::GradientSpec> {
+        if !self.span_is_interlayer(sid) {
+            return None;
+        }
+        let r = self.recipes[sid].as_ref()?;
+        let mut g = r
+            .layer
+            .gradient
+            .clone()
+            .unwrap_or_else(crate::structure::interlayer::default_interlayer_gradient);
+        g.material_a.clear();
+        g.material_b.clear();
+        Some(g)
+    }
+
+    /// Is span `sid` an interlayer or directly beside one?
+    pub(crate) fn span_in_interlayer(&self, sid: usize) -> bool {
+        span_in_interlayer_of(&self.recipes, sid)
+    }
+
+    /// Does the stack hold a gradient interlayer?
+    pub fn has_interlayers(&self) -> bool {
+        (0..self.spans.len()).any(|sid| self.span_is_interlayer(sid))
+    }
+
+    /// The gradient interlayers, each with its two neighbours' current
+    /// rows and the STORED values those rows stand for.
+    ///
+    /// The rows are what the solver sees: each neighbour already gave the
+    /// interlayer its share. The stored values undo that cut
+    /// ([`crate::structure::interlayer::interlayer_stored`]): an interlayer
+    /// of emitted width `g` between rows `a` and `b` is the stored design
+    /// `(a + g a/(a+b), g, b + g b/(a+b))`. Interlayers are undone from the
+    /// bottom up, so a film shared by two of them reads its stored value
+    /// before either cut. After a needle split a neighbour, the piece next
+    /// to the interlayer is its neighbour now.
+    pub fn interlayers(&self) -> Vec<InterlayerReport> {
+        let mut out: Vec<InterlayerReport> = Vec::new();
+        // Stored thickness per span, filled bottom-up as interlayers undo.
+        let span_total = |sid: usize| -> f64 {
+            let sp = &self.spans[sid];
+            self.films[sp.start..sp.end].iter().map(|l| l.d_nm).sum()
+        };
+        let mut stored: Vec<f64> = (0..self.spans.len()).map(span_total).collect();
+        // Undo in the reverse of the cut's order. The stack records the
+        // orientation of its interlayer spans only (their recipes); a
+        // neighbour counts as inverted with an inverted interlayer beside
+        // it, which is all a chain's order reads.
+        let n = self.spans.len();
+        let inv_inter = |sid: usize| {
+            sid < n
+                && self.span_is_interlayer(sid)
+                && self.recipes[sid].as_ref().is_some_and(|r| r.inverted)
+        };
+        let inverted =
+            |sid: usize| inv_inter(sid) || (sid > 0 && inv_inter(sid - 1)) || inv_inter(sid + 1);
+        let order = crate::structure::interlayer::cut_order_by(
+            n,
+            |sid| self.span_is_interlayer(sid),
+            |sid| sid < n && inverted(sid),
+        );
+        for sid in order.into_iter().rev() {
+            let (a, g, b) = (stored[sid - 1], span_total(sid), stored[sid + 1]);
+            let (da, dg, db) = crate::structure::interlayer::interlayer_stored(a, g, b);
+            stored[sid - 1] = da;
+            stored[sid + 1] = db;
+            let sp = self.spans[sid];
+            let up = self.spans[sid - 1];
+            let lo = self.spans[sid + 1];
+            out.push(InterlayerReport {
+                name: self.films[sp.start].material.to_string(),
+                rows: (sp.start, sp.end),
+                upper_row: up.bulk_start,
+                lower_row: lo.bulk_start,
+                upper_material: self.films[up.bulk_start].material.to_string(),
+                lower_material: self.films[lo.bulk_start].material.to_string(),
+                width_nm: g,
+                upper_nm: a,
+                lower_nm: b,
+                stored_nm: dg,
+                stored_upper_nm: da,
+                stored_lower_nm: db,
+            });
+        }
+        out.sort_by_key(|r| r.rows.0);
+        out
+    }
+
     /// Index of the span holding `row`.
     pub(crate) fn span_index_of_row(&self, row: usize) -> usize {
         self.spans
@@ -561,7 +674,25 @@ impl DesignStack {
 
     /// [`Self::bounds_for`] by row index.
     pub fn bounds_for_film(&self, film_idx: usize) -> Option<ThicknessBounds> {
-        self.films.get(film_idx).and_then(|f| self.bounds_for(f))
+        let b = self.films.get(film_idx).and_then(|f| self.bounds_for(f))?;
+        // An interlayer's neighbour row is what is LEFT of the film after
+        // the interlayer took its share, so it may legitimately run down
+        // to zero; the material's minimum reads the stored film, which
+        // this row no longer is. The ceiling still holds.
+        if self.span_in_interlayer(self.span_index_of_row(film_idx)) {
+            return Some(ThicknessBounds {
+                min_nm: 0.0,
+                max_nm: b.max_nm,
+            });
+        }
+        Some(b)
+    }
+
+    /// Does solver row `film_idx` belong to an interlayer or to one of its
+    /// neighbours? Those rows keep a floor of zero under every thin-layer
+    /// policy.
+    pub(crate) fn row_in_interlayer(&self, film_idx: usize) -> bool {
+        film_idx < self.films.len() && self.span_in_interlayer(self.span_index_of_row(film_idx))
     }
 
     /// A4: is this row a user pin?
@@ -823,8 +954,12 @@ impl DesignStack {
             ));
         }
         let inv_at = |i: usize| inverted.get(i).copied().unwrap_or(false);
+        // A gradient interlayer may be inverted: its span reaches back only
+        // for its first plane's roughness, which its recipe keeps (below).
+        let interlayer =
+            |l: &crate::structure::Layer| l.layer_type == crate::structure::LayerType::Interlayer;
         for (i, l) in films.iter().enumerate() {
-            if inv_at(i) && (l.inhomogen || l.gradient.is_some()) {
+            if inv_at(i) && !interlayer(l) && (l.inhomogen || l.gradient.is_some()) {
                 return Err(format!(
                     "DesignStack::from_design: film '{}' is graded - an inverted \
                      copy cannot carry a profile",
@@ -897,6 +1032,15 @@ impl DesignStack {
             .iter()
             .map(|l| {
                 let mut h = l.clone();
+                if h.layer_type == crate::structure::LayerType::Interlayer {
+                    // A gradient interlayer always keeps its profile: it
+                    // has no material of its own to homogenize to. Pinned
+                    // (`optimize = false`) it is background; optimized it
+                    // is one span parameter like any profiled carrier. It
+                    // never hosts a needle.
+                    h.needle = false;
+                    return Ok(h);
+                }
                 if h.inhomogen || h.gradient.is_some() {
                     if background.contains(h.material.as_str()) {
                         h.optimize = false;
@@ -1009,6 +1153,10 @@ impl DesignStack {
             .enumerate()
             .map(|(i, l)| (l, inv_at(i)))
             .collect();
+        // Interlayers take their gradient endpoints from their neighbours
+        // here, so the span recipes below capture the resolved carrier
+        // (`expand` resolves the same sequence again, a no-op).
+        let seq = crate::structure::interlayer::lower_interlayers(&seq)?.unwrap_or(seq);
         // F0.1 / §8.15: `expand`'s backwards-rescale branch (entry `k`
         // rescaling the previous span's already-emitted rows) is reachable
         // only through `inv = true` entries. Only plain films are inverted
@@ -1017,7 +1165,7 @@ impl DesignStack {
         // beside the expansion (debug-only; cannot move a fingerprint).
         debug_assert!(
             seq.iter()
-                .all(|(l, inv)| !*inv || !(l.inhomogen || l.gradient.is_some())),
+                .all(|(l, inv)| !*inv || interlayer(l) || !(l.inhomogen || l.gradient.is_some())),
             "from_design inverts plain films only; an inverted profiled entry \
              would make its refresh reach backwards into previous spans"
         );
@@ -1040,14 +1188,34 @@ impl DesignStack {
         let mut recipes: Vec<Option<SpanRecipe>> = spans.iter().map(|_| None).collect();
         for (si, span) in spans.iter().enumerate() {
             let k = span.logical;
-            let carrier = &flat[k];
+            let carrier = &seq[k].0;
+            if carrier.layer_type == crate::structure::LayerType::Interlayer {
+                let emitted: f64 = sa.thicknesses[span.start..span.end].iter().sum();
+                let g = groups.get(carrier.material.as_str());
+                let asked = carrier.thickness * g.map_or(1.0, |g| g.thick_factor)
+                    + g.map_or(0.0, |g| g.thick_summand);
+                if emitted < asked {
+                    warnings.push(format!(
+                        "DesignStack::from_design: interlayer '{}' asks for {asked} nm but its \
+                         neighbours '{}' and '{}' hold only {emitted} nm together; it is cut \
+                         down to that (its stored thickness is unchanged)",
+                        carrier.material,
+                        seq[k - 1].0.material,
+                        seq[k + 1].0.material
+                    ));
+                }
+            }
             if carrier.inhomogen || carrier.gradient.is_some() {
                 // The per-span-refresh legality (B2): the design path's
                 // owner resolves to the entry itself or None - a foreign
                 // owner would make emission reach backwards into
                 // previous spans and refresh ill-defined.
+                // An inverted interlayer is the one exception: its owner is
+                // its inverted predecessor, which lends it only the first
+                // plane's roughness (a neighbour has no interface slice),
+                // and refresh keeps that row's roughness as it stands.
                 debug_assert!(
-                    owner_of[k].is_none_or(|o| o == k),
+                    owner_of[k].is_none_or(|o| o == k) || (interlayer(carrier) && seq[k].1),
                     "the design path's owner must be the entry itself or None"
                 );
                 let emitted_total: f64 = sa.thicknesses[span.start..span.end].iter().sum();
@@ -1055,7 +1223,8 @@ impl DesignStack {
                     layer: carrier.clone(),
                     groups: std::sync::Arc::clone(&groups),
                     bulk_nk: sa_bulk_nk[k].clone(),
-                    self_owned: owner_of[k].is_some(),
+                    self_owned: owner_of[k] == Some(k),
+                    inverted: seq[k].1,
                     prev_eff_nk: if k > 0 {
                         Some(sa_bulk_nk[k - 1].clone())
                     } else {
@@ -1135,6 +1304,13 @@ impl DesignStack {
                 film.material,
                 film.nk.len(),
                 self.num_wavs
+            ));
+        }
+        if (at > 0 && self.span_is_interlayer(at - 1)) || self.span_is_interlayer(at) {
+            return Err(format!(
+                "film '{}' would sit against a gradient interlayer (above row {row}); an \
+                 interlayer's neighbours are its materials",
+                film.material
             ));
         }
         for (list, which, edge) in [
@@ -1593,6 +1769,13 @@ impl DesignStack {
                 self.films.len()
             ));
         }
+        if self.row_in_interlayer(film_idx) {
+            return Err(format!(
+                "film {} ('{}') is a gradient interlayer or one of its neighbours; \
+                 neither is removed (a consumed neighbour stays at zero thickness)",
+                film_idx, self.films[film_idx].material
+            ));
+        }
         let old_spans = std::mem::take(&mut self.spans);
         let old_recipes = std::mem::take(&mut self.recipes);
         let mut new_spans = Vec::with_capacity(old_spans.len());
@@ -1727,9 +1910,20 @@ impl DesignStack {
             .iter()
             .map(|sp| self.span_material_bounds(sp))
             .collect();
+        // A gradient interlayer and its neighbours have a floor of zero:
+        // the interlayer grows into its neighbours and may consume them, and
+        // neither may be removed (their materials are the interlayer's), so
+        // the sweep neither removes nor raises them.
         let span_lo: Vec<f64> = span_material_bounds
             .iter()
-            .map(|b| b.map_or(min_nm, |(lo, _)| lo))
+            .enumerate()
+            .map(|(sid, b)| {
+                if self.span_in_interlayer(sid) {
+                    0.0
+                } else {
+                    b.map_or(min_nm, |(lo, _)| lo)
+                }
+            })
             .collect();
         let span_hi: Vec<f64> = span_material_bounds
             .iter()
@@ -1754,6 +1948,7 @@ impl DesignStack {
             if sp.end - sp.start <= 1
                 || self.span_is_scalable(sp)
                 || span_is_pinned_rows(sp, &self.films)
+                || self.span_is_interlayer(sid)
             {
                 continue;
             }
@@ -2086,6 +2281,24 @@ impl DesignStack {
                     label: label.clone(),
                 });
             }
+            if recipe.inverted {
+                // The standalone emission runs forward; an inverted entry's
+                // rows are the forward rows turned over, and its first
+                // plane keeps the roughness its predecessor lent it.
+                debug_assert!(!block.span.slice, "an inverted profiled span has no slice");
+                let (rv, rt) = (
+                    self.films[sp.start].rough_val,
+                    self.films[sp.start].rough_type,
+                );
+                new_rows.reverse();
+                for (r, row) in new_rows.iter_mut().enumerate() {
+                    (row.rough_val, row.rough_type) = if r == 0 {
+                        (rv, rt)
+                    } else {
+                        (0.0, crate::structure::RoughnessType::None as i32)
+                    };
+                }
+            }
             let delta = n_new as isize - n_old as isize;
             self.films.splice(sp.start..sp.end, new_rows);
             // This span's record, re-based onto the stack (its logical
@@ -2193,6 +2406,45 @@ fn needle_base_name(name: &str) -> Option<&str> {
     (!base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(base)
 }
 
+/// One gradient interlayer of a [`DesignStack`], read by
+/// [`DesignStack::interlayers`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct InterlayerReport {
+    /// The interlayer's name.
+    pub name: String,
+    /// Its solver rows, `[start, end)`.
+    pub rows: (usize, usize),
+    /// The rows of the films above and below it (its neighbours now).
+    pub upper_row: usize,
+    pub lower_row: usize,
+    pub upper_material: String,
+    pub lower_material: String,
+    /// The emitted width and the neighbours' thicknesses after its cut.
+    pub width_nm: f64,
+    pub upper_nm: f64,
+    pub lower_nm: f64,
+    /// The stored values these stand for: the interlayer's thickness and
+    /// its neighbours' before the cut.
+    pub stored_nm: f64,
+    pub stored_upper_nm: f64,
+    pub stored_lower_nm: f64,
+}
+
+/// Is span `sid` (of a stack whose recipes are `recipes`) an interlayer?
+pub(crate) fn spans_interlayer(recipes: &[Option<SpanRecipe>], sid: usize) -> bool {
+    recipes.get(sid).is_some_and(|r| {
+        r.as_ref()
+            .is_some_and(|r| r.layer.layer_type == crate::structure::LayerType::Interlayer)
+    })
+}
+
+/// Is span `sid` an interlayer or directly beside one?
+pub(crate) fn span_in_interlayer_of(recipes: &[Option<SpanRecipe>], sid: usize) -> bool {
+    spans_interlayer(recipes, sid)
+        || (sid > 0 && spans_interlayer(recipes, sid - 1))
+        || spans_interlayer(recipes, sid + 1)
+}
+
 /// D10: a span is pinned when no bulk row is optimize-flagged (the
 /// interface slice is derived and always pinned, so it does not count).
 /// A pinned span is the user's fixed layer - an incoherent plate, a
@@ -2239,6 +2491,11 @@ pub(crate) struct SpanRecipe {
     /// Whether the span carries its own interface flag (the design
     /// path's owner resolves to `Some(k)` - self-owned - or `None`).
     pub(crate) self_owned: bool,
+    /// The span is an entry of an inverted run (only a gradient interlayer
+    /// is, among profiled spans): refresh turns the re-emitted rows over
+    /// and keeps the first row's roughness, which the run's predecessor
+    /// lent it.
+    pub(crate) inverted: bool,
     /// The PREVIOUS entry's terminal spectrum - the slice-mix "prev"
     /// operand. `None` for the stack's first span.
     pub(crate) prev_eff_nk: Option<Vec<num_complex::Complex64>>,
@@ -4384,6 +4641,7 @@ mod tests {
             groups: Arc::new(HashMap::new()),
             bulk_nk: films[0].nk.to_vec(),
             self_owned: false,
+            inverted: false,
             prev_eff_nk: None,
             provider: Arc::new(crate::structure::DictProvider::new()),
             wavelengths: wl.clone(),
@@ -4401,5 +4659,177 @@ mod tests {
         };
         assert!(err.contains("apply_errors"), "{err}");
         assert!(err.contains("re-roll"), "{err}");
+    }
+
+    // ---- gradient interlayers --------------------------------------
+
+    fn il_nk() -> HashMap<Arc<str>, Vec<Complex64>> {
+        let mut nk = HashMap::new();
+        nk.insert(Arc::from("H"), vec![Complex64::new(2.35, 0.0); NW]);
+        nk.insert(Arc::from("L"), vec![Complex64::new(1.46, 0.0); NW]);
+        nk
+    }
+
+    fn il_stack(dh: f64, dg: f64, dl: f64) -> (DesignStack, Vec<String>) {
+        let wl: Vec<f64> = (0..NW).map(|i| 400.0 + i as f64 * 50.0).collect();
+        let mut g = crate::structure::Layer::film(dg, "G");
+        g.layer_type = crate::structure::LayerType::Interlayer;
+        let films = vec![
+            crate::structure::Layer::film(dh, "H"),
+            g,
+            crate::structure::Layer::film(dl, "L"),
+        ];
+        DesignStack::from_design(
+            air(0.0),
+            sub(0.0),
+            &films,
+            &il_nk(),
+            &HashMap::new(),
+            &wl,
+            &HashSet::new(),
+        )
+        .unwrap()
+    }
+
+    /// The interlayer carves its width out of both neighbours in
+    /// proportion to their thickness; the report gives back the stored
+    /// values and the gradient runs from the upper to the lower material.
+    #[test]
+    fn interlayer_from_design_carves_and_reports_stored_values() {
+        let (stack, warns) = il_stack(60.0, 20.0, 40.0);
+        assert!(warns.is_empty(), "{warns:?}");
+        let f = stack.films();
+        assert_eq!(f.len(), 5);
+        assert!((f[0].d_nm - 48.0).abs() < 1e-9);
+        assert!((f[4].d_nm - 32.0).abs() < 1e-9);
+        let g: f64 = f[1..4].iter().map(|l| l.d_nm).sum();
+        assert!((g - 20.0).abs() < 1e-9);
+        let total: f64 = f.iter().map(|l| l.d_nm).sum();
+        assert!((total - 100.0).abs() < 1e-9);
+        // Graded from the upper to the lower material, endpoints included.
+        assert!((f[1].nk[0].re - 2.35).abs() < 1e-9);
+        assert!((f[3].nk[0].re - 1.46).abs() < 1e-9);
+        assert!(f[2].nk[0].re < 2.35 && f[2].nk[0].re > 1.46);
+        assert!(stack.has_interlayers());
+        let r = stack.interlayers();
+        assert_eq!(r.len(), 1);
+        let r = &r[0];
+        assert_eq!((r.upper_row, r.lower_row), (0, 4));
+        assert!((r.width_nm - 20.0).abs() < 1e-9);
+        assert!((r.stored_nm - 20.0).abs() < 1e-9);
+        assert!((r.stored_upper_nm - 60.0).abs() < 1e-9);
+        assert!((r.stored_lower_nm - 40.0).abs() < 1e-9);
+    }
+
+    /// An inverted block H / G / L, met last film first, builds the
+    /// forward stack's rows in reverse: the same cut, the gradient still
+    /// running from H to L, and the same report.
+    #[test]
+    fn interlayer_in_an_inverted_block_is_the_forward_one_turned_over() {
+        let (fwd, _) = il_stack(60.0, 20.0, 40.0);
+        let wl: Vec<f64> = (0..NW).map(|i| 400.0 + i as f64 * 50.0).collect();
+        let mut g = crate::structure::Layer::film(20.0, "G");
+        g.layer_type = crate::structure::LayerType::Interlayer;
+        let films = vec![
+            crate::structure::Layer::film(40.0, "L"),
+            g,
+            crate::structure::Layer::film(60.0, "H"),
+        ];
+        let (back, warns) = DesignStack::from_design_oriented(
+            air(0.0),
+            sub(0.0),
+            &films,
+            &[true, true, true],
+            &il_nk(),
+            &HashMap::new(),
+            &wl,
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert!(warns.is_empty(), "{warns:?}");
+        let (f, b) = (fwd.films(), back.films());
+        assert_eq!(f.len(), b.len());
+        let n = f.len();
+        for r in 0..n {
+            assert!((f[r].d_nm - b[n - 1 - r].d_nm).abs() < 1e-9, "row {r}");
+            for (p, q) in f[r].nk.iter().zip(b[n - 1 - r].nk.iter()) {
+                assert!((p - q).norm() < 1e-12, "row {r}");
+            }
+        }
+        let rep = back.interlayers();
+        assert_eq!(rep.len(), 1);
+        assert!((rep[0].stored_nm - 20.0).abs() < 1e-9);
+        let mut stored = [rep[0].stored_upper_nm, rep[0].stored_lower_nm];
+        stored.sort_by(f64::total_cmp);
+        assert!((stored[0] - 40.0).abs() < 1e-9 && (stored[1] - 60.0).abs() < 1e-9);
+    }
+
+    /// An interlayer thicker than its two neighbours together is cut
+    /// down to their sum at construction, with a warning; the neighbours
+    /// are consumed to zero but stay in the stack.
+    #[test]
+    fn interlayer_oversize_is_cut_down_with_a_warning() {
+        let (stack, warns) = il_stack(30.0, 500.0, 70.0);
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].contains("'G'"), "{}", warns[0]);
+        assert!(warns[0].contains("cut down"), "{}", warns[0]);
+        let f = stack.films();
+        assert_eq!(f[0].d_nm, 0.0);
+        assert_eq!(f[f.len() - 1].d_nm, 0.0);
+        let total: f64 = f.iter().map(|l| l.d_nm).sum();
+        assert!((total - 100.0).abs() < 1e-9);
+        let r = &stack.interlayers()[0];
+        assert!((r.width_nm - 100.0).abs() < 1e-9);
+    }
+
+    /// Neither the interlayer nor a neighbour is removed, by hand or by
+    /// the clamp sweep, and no film goes in next to the interlayer.
+    #[test]
+    fn interlayer_and_neighbours_are_protected() {
+        let (mut stack, _) = il_stack(30.0, 500.0, 70.0);
+        let n = stack.films().len();
+        for row in 0..n {
+            let err = stack.remove_film(row).unwrap_err();
+            assert!(err.contains("interlayer"), "{err}");
+        }
+        let probe = LayerSpec::constant("H", 2.35, 0.0, 10.0, NW);
+        let g_start = stack.interlayers()[0].rows.0;
+        let lower = stack.interlayers()[0].lower_row;
+        assert!(
+            stack
+                .insert_film_at_boundary(g_start, probe.clone())
+                .is_err()
+        );
+        assert!(stack.insert_film_at_boundary(lower, probe.clone()).is_err());
+        let rep = stack
+            .clamp_all_policy(5.0, 1e9, ThinLayerPolicy::Remove, true)
+            .unwrap();
+        assert_eq!(rep.rows_removed, 0, "{rep:?}");
+        assert_eq!(stack.films().len(), n);
+        // The outer boundaries stay open.
+        stack.insert_film_at_boundary(0, probe.clone()).unwrap();
+        let end = stack.films().len();
+        stack.insert_film_at_boundary(end, probe).unwrap();
+        assert_eq!(stack.interlayers().len(), 1);
+    }
+
+    /// A needle that splits a neighbour leaves the interlayer bound to
+    /// the piece next to it; the stored values are read from that piece
+    /// (cut = bound: the rows are the state, the stored values derive).
+    #[test]
+    fn interlayer_rebinds_to_a_split_neighbour() {
+        let (mut stack, _) = il_stack(60.0, 20.0, 40.0);
+        let seed = LayerSpec::constant("L", 1.46, 0.0, 0.0, NW);
+        stack.insert_needle_seed(0, 20.0, seed).unwrap();
+        let r = &stack.interlayers()[0];
+        assert_eq!(r.upper_row, 2);
+        assert_eq!(r.upper_material, "H");
+        assert!((r.upper_nm - 28.0).abs() < 1e-9, "{r:?}");
+        let want_upper = 28.0 + 20.0 * 28.0 / 60.0;
+        assert!((r.stored_upper_nm - want_upper).abs() < 1e-9, "{r:?}");
+        assert!((r.stored_nm - 20.0).abs() < 1e-9);
+        // The physical stack is unchanged by the split: nothing moved.
+        let total: f64 = stack.films().iter().map(|l| l.d_nm).sum();
+        assert!((total - 100.0).abs() < 1e-9);
     }
 }

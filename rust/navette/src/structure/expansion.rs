@@ -155,11 +155,17 @@ pub fn expand_with_recipe_inputs(
                 .to_string(),
         );
     }
+    // Interlayers: their gradients take the neighbours' names here, and
+    // their widths come out of the neighbours after phase 1. A sequence
+    // without one is used as given (no copy, nothing changes).
+    let lowered = crate::structure::interlayer::lower_interlayers(seq)?;
+    let seq: &[(Layer, bool)] = lowered.as_deref().unwrap_or(seq);
+
     // ---- Phase 1: deterministic bulk resolution (no RNG). ----
     // F1.7: extracted (with its own group_of) so `expand_with_recipe_inputs`
     // (the design path's recipe capture) runs the identical precompute -
     // one source, not two copies of the loop.
-    let (bulk_nk, bulk_t, owner_of) =
+    let (bulk_nk, mut bulk_t, owner_of) =
         precompute_emission_inputs(seq, provider, wavelengths, groups)?;
 
     // ---- Phase 2: emission in traversal order (RNG draws here). ----
@@ -176,19 +182,74 @@ pub fn expand_with_recipe_inputs(
         None if opts.apply_errors => AnyRng::Thread(rand::rng()),
         None => AnyRng::Seeded(Box::new(StdRng::seed_from_u64(0))), // unused; errors off
     };
+
+    // Interlayers: the cut-down rule runs on the thicknesses that will be
+    // emitted. With errors on, every entry's thickness is drawn here, up
+    // front, so the cut sees the drawn values of both neighbours and of the
+    // interlayer itself; the emission then skips its own thickness draw.
+    // Only a sequence with an interlayer takes this path, so no existing
+    // draw stream changes. Each entry's n/k error is drawn here too (thick
+    // then nk, per entry), so an interlayer's gradient ends are the very
+    // spectra its neighbours are emitted with, drawn errors included.
+    let drawn_up_front = lowered.is_some() && opts.apply_errors;
+    let mut drawn_nk: Option<Vec<Vec<Complex64>>> = None;
+    if drawn_up_front {
+        use crate::structure::enums::{ErrorMask, LayerType};
+        let default_group = Group::new("_default_");
+        let thick = ErrorMask::Thickness as usize;
+        let (me, ke) = (ErrorMask::NReal as usize, ErrorMask::NImag as usize);
+        let mut nks = bulk_nk.clone();
+        for (k, t) in bulk_t.iter_mut().enumerate() {
+            let group = groups
+                .get(seq[k].0.material.as_str())
+                .unwrap_or(&default_group);
+            if group.error_mask[thick] != 0 {
+                *t = group.thickness_error(*t, rng.rng());
+            }
+            *t = t.max(0.0);
+            let interlayer = seq[k].0.layer_type == LayerType::Interlayer && k > 0;
+            if !interlayer && (group.error_mask[me] != 0 || group.error_mask[ke] != 0) {
+                perturb_nk(&mut nks[k], group, rng.rng());
+            }
+            if interlayer {
+                nks[k] = nks[k - 1].clone();
+            }
+        }
+        drawn_nk = Some(nks);
+    }
+    if lowered.is_some() {
+        crate::structure::interlayer::apply_interlayer_cuts(seq, &mut bulk_t);
+    }
+    let emit_nk: &[Vec<Complex64>] = drawn_nk.as_deref().unwrap_or(&bulk_nk);
+
     let mut em = Emission::with_capacity(seq.len());
     let mut prev_eff_nk: Option<Vec<Complex64>> = None;
 
     for k in 0..seq.len() {
+        // An interlayer grades between the spectra its neighbours carry:
+        // the authored upper film first (seq[k + 1] in an inverted run).
+        let endpoints = (seq[k].0.layer_type == crate::structure::enums::LayerType::Interlayer
+            && k > 0
+            && k + 1 < seq.len())
+        .then(|| {
+            let (a, b) = if seq[k].1 {
+                (k + 1, k - 1)
+            } else {
+                (k - 1, k + 1)
+            };
+            (emit_nk[a].as_slice(), emit_nk[b].as_slice())
+        });
         emit_entry(
             &mut em,
             seq,
             k,
             groups,
-            &bulk_nk[k],
+            &emit_nk[k],
             bulk_t[k],
             owner_of[k],
             opts,
+            !drawn_up_front,
+            endpoints,
             &mut rng,
             &mut prev_eff_nk,
             provider,
@@ -227,15 +288,26 @@ fn precompute_emission_inputs(
     let mut owner_of: Vec<Option<usize>> = Vec::with_capacity(seq.len());
     for (k, (layer, inv)) in seq.iter().enumerate() {
         let group = group_of(layer.material.as_str());
-        let base = provider.nk(layer.material.as_str(), wavelengths)?;
-        let scaled = if group.n_factor != 1.0 || group.k_factor != 1.0 {
-            base.iter()
-                .map(|z| Complex64::new(z.re * group.n_factor, z.im * group.k_factor))
-                .collect()
+        if layer.layer_type == crate::structure::enums::LayerType::Interlayer && k > 0 {
+            // An interlayer names no material, so the provider is not
+            // asked. Its rows come from its gradient; this entry's own nk
+            // only stands in as the "previous" operand of a following
+            // slice, which the plain-neighbour rule excludes, and is the
+            // traversal predecessor's. Its thickness and owner follow the
+            // rule every entry follows (an inverted interlayer's first
+            // plane takes its inverted predecessor's roughness).
+            bulk_nk.push(bulk_nk[k - 1].clone());
         } else {
-            base
-        };
-        bulk_nk.push(scaled);
+            let base = provider.nk(layer.material.as_str(), wavelengths)?;
+            let scaled = if group.n_factor != 1.0 || group.k_factor != 1.0 {
+                base.iter()
+                    .map(|z| Complex64::new(z.re * group.n_factor, z.im * group.k_factor))
+                    .collect()
+            } else {
+                base
+            };
+            bulk_nk.push(scaled);
+        }
         bulk_t.push(layer.thickness * group.thick_factor + group.thick_summand);
         owner_of.push(if *inv && k > 0 && seq[k - 1].1 {
             Some(k - 1)
@@ -305,6 +377,8 @@ fn emit_entry(
     bulk_t_k: f64,
     owner_k: Option<usize>,
     opts: ExpandOptions,
+    draw_own: bool,
+    endpoints: Option<(&[Complex64], &[Complex64])>,
     rng: &mut AnyRng,
     prev_eff_nk: &mut Option<Vec<Complex64>>,
     provider: &dyn MaterialProvider,
@@ -328,7 +402,9 @@ fn emit_entry(
     let group = group_of(layer.material.as_str());
     let mut layer_nk = bulk_nk_k.to_vec();
     let mut layer_thickness = bulk_t_k;
-    if opts.apply_errors {
+    // `draw_own == false`: this entry's thickness and n/k were drawn up
+    // front (an interlayer sequence) and arrive in `bulk_t_k`/`bulk_nk_k`.
+    if opts.apply_errors && draw_own {
         if group.error_mask[crate::structure::enums::ErrorMask::Thickness as usize] != 0 {
             layer_thickness = group.thickness_error(layer_thickness, rng.rng());
         }
@@ -418,8 +494,11 @@ fn emit_entry(
 
     let bulk_start = col_thick.len();
     let sub = layer.sub_layer_count();
+    // An interlayer keeps its span at width zero too: its rows are what a
+    // thickness optimizer grows it back from.
     if let Some(grad) = &layer.gradient
-        && layer_thickness > 0.0
+        && (layer_thickness > 0.0
+            || layer.layer_type == crate::structure::enums::LayerType::Interlayer)
     {
         // F1.1: the gradient span. Beside the legacy graded branch, not
         // inside it (N7: the two branches deliberately use different
@@ -465,15 +544,22 @@ fn emit_entry(
         // Draw order thick -> nk -> rough -> iface (legacy order) gains
         // one nk draw per endpoint, in A-then-B order; only gradient
         // layers draw here, so no legacy stream is affected.
-        let nk_a = if grad.material_a == layer.material {
-            layer_nk.clone()
+        // An interlayer's ends are its neighbours' emitted spectra, handed
+        // in: group-scaled and, with errors on, the neighbours' own draws.
+        let (nk_a, nk_b) = if let Some((a, b)) = endpoints {
+            (a.to_vec(), b.to_vec())
         } else {
-            resolve(&grad.material_a, rng)?
-        };
-        let nk_b = if grad.material_b == layer.material {
-            layer_nk.clone()
-        } else {
-            resolve(&grad.material_b, rng)?
+            let nk_a = if grad.material_a == layer.material {
+                layer_nk.clone()
+            } else {
+                resolve(&grad.material_a, rng)?
+            };
+            let nk_b = if grad.material_b == layer.material {
+                layer_nk.clone()
+            } else {
+                resolve(&grad.material_b, rng)?
+            };
+            (nk_a, nk_b)
         };
         let n_sub = crate::structure::gradient::gradient_sub_layer_count(
             layer_thickness,
@@ -709,6 +795,8 @@ pub fn emit_standalone(
         total,
         owner_self.then_some(0),
         opts,
+        true,
+        None,
         &mut rng,
         &mut prev,
         provider,
