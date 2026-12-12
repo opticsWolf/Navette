@@ -201,10 +201,14 @@ def _strip_keys(obj, drop):
 # diverge (mf_end 29666 -> 95002 -> 118755, unchanged), and the pipeline
 # now returns the cycle-1 design (final_mf 29666.49, 5 layers) instead of
 # the diverged cycle-3 one. The phases are bit-identical; only the
-# returned design and the final numbers moved. Linux is re-read from CI.
+# returned design and the final numbers moved.
+#
+# Linux re-read for keep-best from CI run 48967256904 (``c88d5b9``,
+# ubuntu-24.04, release build; the python and the dependency-floors jobs
+# printed the same digest).
 RECORDED_DIGESTS = {
     "Windows": "72428ce97ee943442f08e3f50417b2b7cab835067c1158beea800a0b32408989",
-    "Linux": "b391180a707bf96bcd1c571b07a253bcfac07851ee1b380a36e964086a303095",
+    "Linux": "5acc227d3b9053e5ddefb400b3cd75e90d3924935acf01d13dc2641ef9d9cf54",
 }
 DIGEST = RECORDED_DIGESTS.get(platform.system())
 
