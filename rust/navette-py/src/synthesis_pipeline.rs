@@ -729,6 +729,7 @@ fn result_to_dict(
     d.set_item("final_layer_count", res.final_layer_count)?;
     d.set_item("final_coating_thickness_nm", res.final_coating_thickness_nm)?;
     d.set_item("stagnation_detail", res.stagnation_detail.clone())?;
+    d.set_item("best_cycle", res.best_cycle)?;
     let mut phases = Vec::with_capacity(res.phases.len());
     for p in &res.phases {
         phases.push(phase_dict(py, p)?.unbind());
@@ -1212,6 +1213,11 @@ impl PyLmConfig {
 #[pyclass(name = "PipelineConfig", from_py_object)]
 /// Loop-control parameters (see `PipelineConfig` in the core; validated on
 /// pipeline construction — `cleanup_min_nm=None` falls back to `clamp_min_nm`).
+///
+/// `inflate_rollback=True` discards an inflate step whose post-reoptimization
+/// merit exceeds the pre-inflate baseline (`mf_after_cleanup` or
+/// `mf_after_needle` when cleanup is off), so the next cycle starts from
+/// the pre-inflate stack.
 #[derive(Clone)]
 pub struct PyPipelineConfig {
     inner: PipelineConfig,
@@ -1227,7 +1233,7 @@ impl PyPipelineConfig {
                         inflate_reference_wl=550.0, inflate_max_layers=None,
                         stagnation_window=5, stagnation_gradient_tol=1e-4,
                         stagnation_oscillation_ratio=0.75, stagnation_divergence_count=3,
-                        thin_layer_policy="remove"))]
+                        thin_layer_policy="remove", inflate_rollback=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         max_film_layers: usize,
@@ -1249,6 +1255,7 @@ impl PyPipelineConfig {
         stagnation_oscillation_ratio: f64,
         stagnation_divergence_count: usize,
         thin_layer_policy: &str,
+        inflate_rollback: bool,
     ) -> PyResult<Self> {
         let policy = navette::smatrix::synthesis::config::ThinLayerPolicy::parse(thin_layer_policy)
             .map_err(PyValueError::new_err)?;
@@ -1269,6 +1276,7 @@ impl PyPipelineConfig {
                 inflate_addon_qwot,
                 inflate_reference_wl,
                 inflate_max_layers,
+                inflate_rollback,
                 stagnation_window,
                 stagnation_gradient_tol,
                 stagnation_oscillation_ratio,
@@ -1279,11 +1287,12 @@ impl PyPipelineConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, policy={:?})",
+            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, rollback={}, policy={:?})",
             self.inner.max_macro_cycles,
             self.inner.needles_per_cycle,
             self.inner.enable_cleanup,
             self.inner.enable_inflate,
+            self.inner.inflate_rollback,
             self.inner.thin_layer_policy,
         )
     }
@@ -1514,6 +1523,7 @@ fn phase_dict<'a>(py: Python<'a>, phase: &'a PipelinePhaseResult) -> PyResult<Bo
     d.set_item("mf_after_needle", phase.mf_after_needle)?;
     d.set_item("mf_after_cleanup", phase.mf_after_cleanup)?;
     d.set_item("mf_after_inflate", phase.mf_after_inflate)?;
+    d.set_item("inflate_rolled_back", phase.inflate_rolled_back)?;
     d.set_item("mf_end", phase.mf_end)?;
     d.set_item("layer_count", phase.layer_count)?;
     d.set_item("coating_thickness_nm", phase.coating_thickness_nm)?;
@@ -1702,8 +1712,8 @@ impl PyNeedlePipeline {
     /// Execute the macro-loop. `callback(macro_cycle, phase_dict)` runs
     /// after each cycle; raising inside it aborts as `USER_ABORT`.
     /// Returns a dict: `termination`, `final_mf`, `final_layer_count`,
-    /// `final_coating_thickness_nm`, `stagnation_detail`, `phases`, and the
-    /// final `stack` (`DesignStack`).
+    /// `final_coating_thickness_nm`, `stagnation_detail`, `best_cycle`,
+    /// `phases`, and the final `stack` (`DesignStack`).
     #[pyo3(signature = (callback=None))]
     fn run(&mut self, py: Python<'_>, callback: Option<Py<PyAny>>) -> PyResult<Py<PyDict>> {
         let mut ctx = SmatrixContext {

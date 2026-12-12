@@ -134,7 +134,10 @@ def _digest(res):
     # thickness the needle went in at) is the seed thickness here, and
     # stripped for the same reason. Films gained `label` (W7: a needle's
     # pool label, `None` for these freely named films), stripped too.
-    payload = _strip_keys(payload, {"clamp_report", "boundary", "seed_nm", "label"})
+    # Phases gained `inflate_rolled_back` (issue #6: always False here,
+    # rollback is off), stripped for the same reason.
+    payload = _strip_keys(payload, {"clamp_report", "boundary", "seed_nm", "label",
+                                    "inflate_rolled_back"})
     # D7 renamed the thickness keys to say coating (same values: these
     # stacks have no incoherent film). Hashing them under the names the
     # digests were recorded with keeps the pin a trajectory fingerprint.
@@ -193,8 +196,14 @@ def _strip_keys(obj, drop):
 # release build; the python and the dependency-floors jobs printed the
 # same digest, as has every run of this branch since the retardance
 # targets, so the later work moved it no more than it moved Windows).
+#
+# Re-recorded (Windows) for keep-best (issue #6): this run's three cycles
+# diverge (mf_end 29666 -> 95002 -> 118755, unchanged), and the pipeline
+# now returns the cycle-1 design (final_mf 29666.49, 5 layers) instead of
+# the diverged cycle-3 one. The phases are bit-identical; only the
+# returned design and the final numbers moved. Linux is re-read from CI.
 RECORDED_DIGESTS = {
-    "Windows": "1c90eef35848e074ff094175c98a1181f5677b36979107b1300ae77f293ba021",
+    "Windows": "72428ce97ee943442f08e3f50417b2b7cab835067c1158beea800a0b32408989",
     "Linux": "b391180a707bf96bcd1c571b07a253bcfac07851ee1b380a36e964086a303095",
 }
 DIGEST = RECORDED_DIGESTS.get(platform.system())

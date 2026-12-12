@@ -551,6 +551,14 @@ class LmConfig:
     ) -> None: ...
 
 class PipelineConfig:
+    """Loop-control parameters for ``NeedlePipeline``.
+
+    ``inflate_rollback=True`` discards an inflate step whose
+    post-reoptimization merit exceeds the pre-inflate baseline
+    (``mf_after_cleanup`` or ``mf_after_needle`` when cleanup is off),
+    so the next macro-cycle starts from the pre-inflate stack.
+    """
+
     def __init__(
         self,
         max_film_layers: int = ...,
@@ -572,6 +580,7 @@ class PipelineConfig:
         stagnation_oscillation_ratio: float = ...,
         stagnation_divergence_count: int = ...,
         thin_layer_policy: str = ...,
+        inflate_rollback: bool = ...,
     ) -> None: ...
 
 class NeedleCycleConfig:

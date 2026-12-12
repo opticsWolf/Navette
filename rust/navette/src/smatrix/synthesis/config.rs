@@ -140,6 +140,10 @@ pub struct PipelineConfig {
     pub inflate_reference_wl: f64,
     /// `None` → all layers.
     pub inflate_max_layers: Option<usize>,
+    /// When `true`, discard an inflate step whose post-reoptimization merit
+    /// exceeds the pre-inflate baseline (`mf_cleanup.unwrap_or(mf_needle)`),
+    /// starting the next macro-cycle from the pre-inflate stack.
+    pub inflate_rollback: bool,
 
     // -- stagnation --
     pub stagnation_window: usize,
@@ -166,6 +170,7 @@ impl Default for PipelineConfig {
             inflate_addon_qwot: 2.0,
             inflate_reference_wl: 550.0,
             inflate_max_layers: None,
+            inflate_rollback: false,
             stagnation_window: 5,
             stagnation_gradient_tol: 1e-4,
             stagnation_oscillation_ratio: 0.75,
@@ -223,6 +228,7 @@ mod tests {
         assert!((c.clamp_max_nm - 1000.0).abs() < 1e-12);
         assert_eq!(c.needles_per_cycle, 3);
         assert!(c.enable_cleanup && !c.enable_inflate);
+        assert!(!c.inflate_rollback);
         assert!((c.inflate_addon_qwot - 2.0).abs() < 1e-12);
         assert!((c.inflate_reference_wl - 550.0).abs() < 1e-12);
         assert_eq!(c.stagnation_window, 5);

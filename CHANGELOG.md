@@ -99,6 +99,32 @@ results are unchanged; the bit-exactness fingerprints do not move.
   whole curve, the almost-cancelling signed-curve edge, and that the
   band-less `r` box is ±tol × mean in raw units.
 
+### Synthesis pipeline: keep-best across cycles and opt-in inflate rollback
+
+- **Changed** `NeedlePipeline::run` now tracks the lowest `mf_end` and its
+  stack (including `CompiledEnvironments` on joint runs) across completed
+  macro-cycles and restores that design before final optimization, clamping,
+  profile refresh, and merit evaluation regardless of how the loop
+  terminated (budget, plateau, oscillation, divergence, max cycles, or
+  `USER_ABORT`). The search trajectory (`phases`) is unchanged.
+- **Added** `PipelineResult.best_cycle` (`Option<usize>`, `best_cycle` key in
+  the Python result dict) reporting the 1-based `macro_cycle` that produced
+  the restored stack, or `None` when no macro-cycle completed.
+- **Added** `PipelineConfig.inflate_rollback: bool = false` (Rust config,
+  Python `PipelineConfig`, and `_smatrix.pyi` stub). When `True`, an inflate
+  step whose post-reoptimization merit exceeds the pre-inflate baseline
+  (`mf_after_cleanup`, or `mf_after_needle` when cleanup is disabled) is
+  discarded, restoring the pre-inflate stack for the next cycle.
+- **Added** `PipelinePhaseResult.inflate_rolled_back` (`inflate_rolled_back`
+  key in each Python phase dict): `true` when rollback discarded that cycle's
+  inflate step, so a discarded inflate is not mistaken for inflate being off.
+- **Changed** results: a run whose last cycle ended above its best `mf_end`
+  now returns the best design, with or without inflate (for example
+  `examples/dual_band_ar.py` stage 1 returns cycle 10 instead of 11). The
+  needle pin is re-recorded: its three cycles diverge and it now returns the
+  cycle-1 design (final merit 29666 instead of 118755); its phases are
+  bit-identical.
+
 ## [0.11.0] - native A4 material bounds
 
 A4 moves per-material thickness bounds, pin semantics and insertion grammar
