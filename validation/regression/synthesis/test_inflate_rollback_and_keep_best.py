@@ -261,20 +261,30 @@ def test_return_both_joint_multi_environment():
         tc.add(SpectralTarget(wl, np.zeros_like(wl), np.full_like(wl, 0.002),
                               "s", "R", environment=name, angle_deg=0.0))
 
-    def run(return_both):
-        cfg = PipelineConfig(max_macro_cycles=5, needles_per_cycle=3,
+    def run(cycles, needles, return_both):
+        cfg = PipelineConfig(max_macro_cycles=cycles, needles_per_cycle=needles,
                              enable_cleanup=False, thin_layer_policy="clamp_up_final",
                              stagnation_window=100, return_both=return_both)
         return run_needle(targets=tc, angles_deg=[0.0], wavelengths=wl,
                           materials={"L": lo, "H": h}, design={"coat": seed},
                           environments=envs, pipeline_config=cfg, substrate=(glass, "sub"))
 
-    single, both = run(False), run(True)
-    assert both["best_cycle"] < both["phases"][-1]["macro_cycle"]
-    assert both["returned_cycle"] == both["best_cycle"]
-    assert both["final_mf"] == single["final_mf"]
-    assert _layout(both["stack"]) == _layout(single["stack"])
-    alt = both["alternate"]
-    assert alt["cycle"] == both["phases"][-1]["macro_cycle"]
-    assert alt["final_mf"] > both["final_mf"]
-    assert alt["final_layer_count"] == alt["stack"].film_count()
+    # This joint problem improves almost every cycle, and whether a run's
+    # last cycle lands above its best depends on floating-point detail that
+    # differs between platforms (5 cycles x 3 needles does on Windows, not on
+    # Linux). So the invariants are checked on both branches; the alternate
+    # itself is pinned deterministically by the Rust unit test and the flat
+    # test above.
+    for cycles, needles in ((5, 3), (12, 1), (5, 2)):
+        single, both = run(cycles, needles, False), run(cycles, needles, True)
+        last = both["phases"][-1]["macro_cycle"]
+        assert both["returned_cycle"] == both["best_cycle"]
+        assert both["final_mf"] == single["final_mf"]
+        assert _layout(both["stack"]) == _layout(single["stack"])
+        alt = both["alternate"]
+        if both["best_cycle"] < last:
+            assert alt["cycle"] == last
+            assert alt["final_mf"] > both["final_mf"]
+            assert alt["final_layer_count"] == alt["stack"].film_count()
+        else:
+            assert alt is None
