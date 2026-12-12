@@ -505,6 +505,7 @@ class DesignStack:
     def total_thickness(self) -> float: ...
     def coating_thickness(self) -> float: ...
     def films(self) -> list[dict[str, Any]]: ...
+    def interlayers(self) -> list[dict[str, Any]]: ...
     def to_dict(self) -> dict[str, Any]: ...
     def set_thickness(self, film_idx: int, thickness: float) -> None: ...
     def insert_needle_seed(
@@ -550,6 +551,26 @@ class LmConfig:
     ) -> None: ...
 
 class PipelineConfig:
+    """Loop-control parameters for ``NeedlePipeline``.
+
+    ``inflate_rollback=True`` discards an inflate step whose
+    post-reoptimization merit exceeds the pre-inflate baseline
+    (``mf_after_cleanup`` or ``mf_after_needle`` when cleanup is off),
+    so the next macro-cycle starts from the pre-inflate stack.
+
+    ``keep_best=True`` (default) returns the design of the macro-cycle
+    with the lowest ``mf_end``; ``keep_best=False`` returns the last
+    cycle's design. The search is identical either way. The result reports
+    ``best_cycle`` (lowest ``mf_end``) and ``returned_cycle`` (the design
+    that came back) in both modes.
+
+    ``return_both=True`` also returns the design ``keep_best`` did not
+    pick, given the same final polish, as ``result["alternate"]`` (a dict
+    with ``cycle``, ``final_mf``, ``final_layer_count``,
+    ``final_coating_thickness_nm``, ``stack`` and, when clamps ran,
+    ``clamp_report``). It is ``None`` when the best cycle is the last one.
+    """
+
     def __init__(
         self,
         max_film_layers: int = ...,
@@ -571,6 +592,9 @@ class PipelineConfig:
         stagnation_oscillation_ratio: float = ...,
         stagnation_divergence_count: int = ...,
         thin_layer_policy: str = ...,
+        inflate_rollback: bool = ...,
+        keep_best: bool = ...,
+        return_both: bool = ...,
     ) -> None: ...
 
 class NeedleCycleConfig:
@@ -695,6 +719,7 @@ def run_design(
     *,
     angles_deg: FloatArray | None = ...,
     angles_rad: FloatArray | None = ...,
+    thickness_bounds: Mapping[str, tuple[float, float]] | None = ...,
 ) -> dict[str, Any]: ...
 def run_design_environments(
     request_json: str,

@@ -19,6 +19,8 @@ use num_complex::Complex64;
 use rayon::prelude::*;
 
 use crate::lsq::backends::{LsqResult, solve_least_squares};
+#[cfg(feature = "ga-introspect")]
+use crate::lsq::lm::JacobianSource;
 use crate::lsq::lm::{JacobianMode, LmConfig, NoJacobian};
 use crate::lsq::pool::in_lm_pool;
 use crate::smatrix::coherent_block::{BlockResult, solve_coherent_block_fields_dual};
@@ -33,6 +35,8 @@ use crate::smatrix::synthesis::environments::CompiledEnvironments;
 use crate::smatrix::synthesis::merit::{CurveId, CurveSet, MeritSpec, Radians, SimCurves};
 use crate::smatrix::synthesis::structure::{ClampReport, DesignStack, SolverArrays};
 use crate::smatrix::synthesis::thickness_jacobian::{ALL_SLOTS, BACK_SLOT, CurveDeposits};
+#[cfg(feature = "ga-introspect")]
+use crate::smatrix::synthesis::thickness_refine::ThicknessParam;
 use crate::smatrix::synthesis::thickness_refine::{
     ThicknessJacobian, apply_thickness_params, thickness_params,
 };
@@ -771,6 +775,128 @@ impl SmatrixContext {
         }
     }
 
+    /// A2 introspection: per-target squared-residual contributions.
+    ///
+    /// This is the `merit_parts()` half of the A2 amendment. It returns the
+    /// target index and its contribution for the current stack, with the same
+    /// missing-curve refusal as `evaluate_merit`.
+    #[cfg(feature = "ga-introspect")]
+    pub fn merit_parts(&self, stack: &DesignStack) -> Result<Vec<(usize, f64)>, String> {
+        let sims = match &self.envs {
+            None => vec![self.simulate(stack)?],
+            Some(_) => self.simulate_all(stack)?,
+        };
+        self.spec
+            .try_merit_parts(&sims)
+            .map_err(|curve| format!("merit parts: missing curve {curve:?}"))
+    }
+
+    /// A2 introspection: the analytic thickness residual Jacobian at the
+    /// current stack, as a row-major `rows × cols` matrix.
+    ///
+    /// `cols` is the LM free-thickness parameter count; `film_rows` names the
+    /// film row each column starts at (a scalable span contributes one column
+    /// and its first bulk row). `None` means the spec cannot use the analytic
+    /// path (colour demand, or a joint run, where the deposits are not yet
+    /// routed across environments); this is the same decline the LM records,
+    /// not a silent finite difference.
+    ///
+    /// The Jacobian prices thickness moves only. It is not a P(z) adjoint and
+    /// says nothing about insertion positions.
+    #[cfg(feature = "ga-introspect")]
+    pub fn thickness_residual_jacobian(
+        &self,
+        stack: &DesignStack,
+    ) -> Result<Option<(Vec<f64>, usize, usize, Vec<usize>)>, String> {
+        let params = thickness_params(stack);
+        if params.is_empty() {
+            return Ok(None);
+        }
+        let x0: Vec<f64> = params.iter().map(|p| p.value0(stack)).collect();
+        let film_rows = params
+            .iter()
+            .map(|p| match p {
+                ThicknessParam::Row(row) => *row,
+                ThicknessParam::Span { rows, .. } => rows.first().copied().unwrap_or(0),
+            })
+            .collect::<Vec<_>>();
+        let source = ThicknessJacobian::new(
+            self.clone(),
+            stack.clone(),
+            params.clone(),
+            self.wavls.len(),
+        );
+        let mut values = Vec::new();
+        let Some(rows) = source.fill(&x0, &mut values)? else {
+            return Ok(None);
+        };
+        let cols = params.len();
+        if values.len() != rows * cols {
+            return Err(format!(
+                "thickness Jacobian: {} values for {}x{cols}",
+                values.len(),
+                rows
+            ));
+        }
+        Ok(Some((values, rows, cols, film_rows)))
+    }
+
+    /// A2 introspection: the merit gradient with respect to the free
+    /// thickness parameters, `2 Jᵀr`, or `None` when the analytic residual
+    /// Jacobian declines the spec.
+    ///
+    /// The gradient is useful to a DQD loop as a local descriptor direction;
+    /// it still prices thickness moves only, not insertion positions.
+    #[cfg(feature = "ga-introspect")]
+    pub fn merit_thickness_gradient(
+        &self,
+        stack: &DesignStack,
+    ) -> Result<Option<(Vec<f64>, Vec<usize>)>, String> {
+        let Some((values, rows, cols, film_rows)) = self.thickness_residual_jacobian(stack)? else {
+            return Ok(None);
+        };
+        let sims = match &self.envs {
+            None => vec![self.simulate(stack)?],
+            Some(_) => self.simulate_all(stack)?,
+        };
+        let mut residuals = Vec::new();
+        self.spec
+            .residuals_multi(&sims, &mut residuals)
+            .map_err(|curve| format!("merit gradient: missing curve {curve:?}"))?;
+        if residuals.len() != rows {
+            return Err(format!(
+                "merit gradient: {} residuals for a {rows}-row Jacobian",
+                residuals.len()
+            ));
+        }
+        let mut gradient = vec![0.0; cols];
+        for row in 0..rows {
+            let residual = residuals[row];
+            for col in 0..cols {
+                gradient[col] += values[row * cols + col] * residual;
+            }
+        }
+        for value in &mut gradient {
+            *value *= 2.0;
+        }
+        Ok(Some((gradient, film_rows)))
+    }
+
+    /// A3: evaluate a batch of designs on the context's grid, in parallel.
+    ///
+    /// The GA bridge sees one call per generation instead of one call per
+    /// genome. Rayon owns the population fan-out here; each solve keeps the
+    /// solver's own grid parallelism, and Rayon merges the nested work in one
+    /// scheduler. Results are returned in input order; the first error aborts
+    /// the batch. (A fused population x grid kernel remains a later
+    /// optimisation; this is the additive batch door.)
+    pub fn evaluate_many(&self, stacks: &[DesignStack]) -> Result<Vec<f64>, String> {
+        stacks
+            .par_iter()
+            .map(|stack| self.evaluate_merit(stack))
+            .collect()
+    }
+
     /// `refine_thicknesses`, plus the solver's own account of the run.
     ///
     /// The report is `None` when there was nothing to optimize (no
@@ -820,10 +946,6 @@ impl SmatrixContext {
             }
         };
 
-        let x0: Vec<f64> = params
-            .iter()
-            .map(|p| p.value0(stack).clamp(0.0, self.clamp_max_nm))
-            .collect();
         // F0.3 (U1): the lower bound moves with the policy. Under
         // `ClampUpAlways` the floor is a hard bound - without it, LM drives
         // a film to 0.5 nm, the clamp puts it back to 2.0, and the pair
@@ -843,13 +965,45 @@ impl SmatrixContext {
         // cost is F0.3's: a seed the optimizer wants to reject parks at
         // the floor instead of disappearing.
         let joint = self.envs.is_some();
-        let lb_floor = if joint || self.thin_layer_policy == ThinLayerPolicy::ClampUpAlways {
-            self.clamp_min_nm
-        } else {
-            0.0
-        };
-        let lb = vec![lb_floor; x0.len()];
-        let ub = vec![self.clamp_max_nm; x0.len()];
+        let clamp_up = joint || self.thin_layer_policy == ThinLayerPolicy::ClampUpAlways;
+        let policy_floor = if clamp_up { self.clamp_min_nm } else { 0.0 };
+        // A4: resolve each parameter's interval from its material(s). A
+        // material interval is authoritative when present; the global
+        // clamp pair is the compatibility fallback.
+        //
+        // The lower bound follows the policy exactly as above. Under a
+        // clamp-up posture (`ClampUpAlways`, a joint run) the material
+        // minimum is a hard bound, raised to the global floor. Under
+        // `Remove`/`ClampUpFinal` the LM floor stays at 0 for bounded
+        // materials too, so elimination works as before: the LM may drive
+        // a film toward zero, and the sweep removes it because it is below
+        // its MATERIAL minimum (the sweep's threshold), the legal set being
+        // {0} U [min, max]. Only the ceiling binds the search.
+        let mut lb = Vec::with_capacity(params.len());
+        let mut ub = Vec::with_capacity(params.len());
+        let mut x0 = Vec::with_capacity(params.len());
+        for p in &params {
+            let (lo, hi) = p
+                .bounds(stack)
+                .map_or((0.0, self.clamp_max_nm), |(lo, hi)| (lo.max(0.0), hi));
+            let lo = if clamp_up && !p.in_interlayer(stack) {
+                lo.max(policy_floor)
+            } else {
+                0.0
+            };
+            if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+                return Err(format!(
+                    "thickness bounds: parameter interval [{lo}, {hi}] nm is empty or non-finite (material bounds and the global clamps disagree)"
+                ));
+            }
+            lb.push(lo);
+            ub.push(hi);
+            // The starting point must satisfy the same bounds as the solve.
+            // A stack can arrive below the floor when a needle pass has just
+            // inserted a thin seed; an unclamped x0 would be rejected before
+            // the first iteration.
+            x0.push(p.value0(stack).clamp(lo, hi));
+        }
 
         // The analytic Jacobian, when the spec is fully covered by it. The
         // source decides per call: a spec with a color demand declines and
@@ -2916,6 +3070,123 @@ mod tests {
             assert!(
                 stack.films().is_empty(),
                 "the default must keep elimination"
+            );
+        }
+
+        /// A4: a material interval is authoritative even under the
+        /// default `Remove` policy. The film wants its quarter wave
+        /// (~182 nm) but this material may not exceed 60 nm: the LM climbs
+        /// from 10 nm, stops on the material ceiling, and the film ends
+        /// inside [50, 60] rather than being removed.
+        #[test]
+        fn material_bounds_bind_the_lm_before_the_global_floor() {
+            use crate::smatrix::synthesis::structure::ThicknessBounds;
+
+            let mut ctx = SmatrixContext {
+                wavls: vec![900.0],
+                sin_theta: vec![0.0],
+                spec: ar_spec(0.0, 900.0),
+                clamp_min_nm: 2.0,
+                clamp_max_nm: 1000.0,
+                thin_layer_policy: ThinLayerPolicy::Remove,
+                lm: LmConfig::default(),
+                clamp_accumulator: ClampReport::default(),
+                envs: None,
+            };
+            let mut stack = ar_stack(10.0);
+            stack
+                .set_material_bounds([(Arc::from("L"), ThicknessBounds::new(50.0, 60.0).unwrap())])
+                .unwrap();
+            ctx.refine_thicknesses_report(&mut stack).unwrap();
+            let d = stack.films()[0].d_nm;
+            assert!(
+                (50.0..=60.0).contains(&d),
+                "refined film at {d} nm escaped its material bounds [50, 60]"
+            );
+        }
+
+        /// A4 under `Remove`: a bounded film keeps the pre-A4 elimination.
+        /// An H film on the AR demand only raises R below its half wave,
+        /// so the optimum is no film. The LM floor stays at 0, the film is
+        /// driven below its 20 nm material minimum, and the sweep removes
+        /// it. Under `ClampUpAlways` the same film parks on the material
+        /// minimum instead.
+        #[test]
+        fn a_bounded_film_is_still_eliminated_under_remove() {
+            use crate::smatrix::synthesis::structure::ThicknessBounds;
+
+            let run = |policy: ThinLayerPolicy| {
+                let mut ctx = SmatrixContext {
+                    wavls: vec![1000.0],
+                    sin_theta: vec![0.0],
+                    spec: ar_spec(0.0, 1000.0),
+                    clamp_min_nm: 2.0,
+                    clamp_max_nm: 1000.0,
+                    thin_layer_policy: policy,
+                    lm: LmConfig::default(),
+                    clamp_accumulator: ClampReport::default(),
+                    envs: None,
+                };
+                let mut ambient = LayerSpec::constant("air", 1.0, 0.0, 0.0, 1);
+                ambient.optimize = false;
+                ambient.needle = false;
+                let mut substrate = LayerSpec::constant("sub", 1.52, 0.0, 0.0, 1);
+                substrate.optimize = false;
+                substrate.needle = false;
+                let mut stack = DesignStack::with_films(
+                    ambient,
+                    substrate,
+                    vec![LayerSpec::constant("H", 2.3, 0.0, 40.0, 1)],
+                )
+                .unwrap();
+                stack
+                    .set_material_bounds([(
+                        Arc::from("H"),
+                        ThicknessBounds::new(20.0, 100.0).unwrap(),
+                    )])
+                    .unwrap();
+                ctx.refine_thicknesses_report(&mut stack).unwrap();
+                stack
+            };
+
+            let removed = run(ThinLayerPolicy::Remove);
+            assert!(
+                removed.films().is_empty(),
+                "Remove kept a film the merit wants gone: {:?}",
+                removed.films().iter().map(|f| f.d_nm).collect::<Vec<_>>()
+            );
+
+            let parked = run(ThinLayerPolicy::ClampUpAlways);
+            assert_eq!(parked.films().len(), 1);
+            let d = parked.films()[0].d_nm;
+            assert!(
+                (d - 20.0).abs() < 1e-6,
+                "ClampUpAlways should park the film on its 20 nm minimum, got {d}"
+            );
+        }
+
+        #[test]
+        fn clamp_up_always_clamps_a_sub_floor_start_into_bounds() {
+            let mut ctx = SmatrixContext {
+                wavls: vec![900.0],
+                sin_theta: vec![0.0],
+                spec: ar_spec(0.0, 900.0),
+                clamp_min_nm: 10.0,
+                clamp_max_nm: 1000.0,
+                thin_layer_policy: ThinLayerPolicy::ClampUpAlways,
+                lm: LmConfig::default(),
+                clamp_accumulator: ClampReport::default(),
+                envs: None,
+            };
+            // A needle or a seeded design can put a film below the floor
+            // before the refine call. The bounded solve must clamp x0 up to
+            // the floor instead of rejecting the start as out of bounds.
+            let mut stack = ar_stack(5.0);
+            ctx.refine_thicknesses(&mut stack).unwrap();
+            let d = stack.films()[0].d_nm;
+            assert!(
+                (10.0..=1000.0).contains(&d),
+                "refined film at {d} nm is outside the ClampUpAlways bounds"
             );
         }
 
@@ -5516,5 +5787,22 @@ mod needle_oracle {
         assert!(m1 < 0.5 * m0, "merit {m0} -> {m1}");
         let f = &st.films()[2];
         assert!(!f.coherent && f.d_nm == 200_000.0);
+    }
+
+    /// A3: the batch door is the serial door, in input order, and the empty
+    /// batch is empty (not an error).
+    #[test]
+    fn a3_evaluate_many_matches_serial_in_order() {
+        let mut spec = MeritSpec::new();
+        add(&mut spec, Radians::ZERO, d(CurveId::Ru, 0.02));
+        let c = ctx(spec, Radians::ZERO);
+        let stacks = [plate(), plate(), plate()];
+        let batch = c.evaluate_many(&stacks).unwrap();
+        let serial: Vec<f64> = stacks
+            .iter()
+            .map(|st| c.evaluate_merit(st).unwrap())
+            .collect();
+        assert_eq!(batch, serial);
+        assert!(c.evaluate_many(&[]).unwrap().is_empty());
     }
 }

@@ -7,20 +7,21 @@
 //! (`DesignRequest`) lives in `design_config`; both converge on
 //! `DesignStack::from_design` here through [`assemble_stack`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use num_complex::Complex64;
 
 use super::config::PipelineConfig;
 use super::cycle::{
-    MaterialPool, NeedleCycleConfig, NeedleRules, label_pool, pool_entry, pool_from_layers,
+    MaterialPool, NeedleCycleConfig, NeedleRules, label_pool_with_bounds, pool_entry,
+    pool_from_layers,
 };
 use super::evaluator::SmatrixContext;
 use super::merit::{MeritSpec, Radians};
 use super::pipeline::SpectralInputs;
 use super::pipeline::{NeedlePipeline, PipelineResult};
-use super::structure::{ClampReport, DesignStack, LayerSpec};
+use super::structure::{ClampReport, DesignStack, LayerSpec, ThicknessBounds};
 use crate::lsq::lm::LmConfig;
 use crate::structure::{Group, Layer, LayerType};
 
@@ -47,6 +48,12 @@ pub struct ArrayFilm {
     /// inclusion spectrum (`nk_b`) Python-side; the host is expected to
     /// name the film itself, whose nk is already registered.
     pub gradient: Option<crate::structure::gradient::GradientJson>,
+    /// `Some(template)` makes this film a gradient interlayer: it names
+    /// no material (`nk` is ignored and may be empty), its gradient runs
+    /// from the film above to the film below, and its width comes out of
+    /// both at assembly (see [`crate::structure::interlayer`]). The
+    /// template's endpoint names are left empty.
+    pub interlayer: Option<crate::structure::gradient::GradientSpec>,
 }
 
 /// One needle pool material: a label and its evaluated nk on the grid.
@@ -54,6 +61,9 @@ pub struct ArrayFilm {
 pub struct ArrayMaterial {
     pub name: String,
     pub nk: Vec<Complex64>,
+    /// A4: the material's closed thickness interval. `None` keeps the
+    /// historical global clamp fallback.
+    pub thickness_bounds: Option<crate::smatrix::synthesis::structure::ThicknessBounds>,
 }
 
 // ---------------------------------------------------------------------------
@@ -95,7 +105,7 @@ pub fn assemble_stack(
                 f.name
             ));
         }
-        if f.nk.len() != wavelengths.len() {
+        if f.interlayer.is_none() && f.nk.len() != wavelengths.len() {
             return Err(format!(
                 "film {:?}: nk length {} != {} wavelengths",
                 f.name,
@@ -123,6 +133,23 @@ pub fn assemble_stack(
         layer.interface_thickness = f.interface_thickness;
         layer.optimize = f.optimize;
         layer.needle = f.needle;
+        if let Some(template) = &f.interlayer {
+            if f.gradient.is_some() {
+                return Err(format!(
+                    "film {:?}: an interlayer carries its profile in 'interlayer', not \
+                     'gradient'",
+                    f.name
+                ));
+            }
+            layer.layer_type = LayerType::Interlayer;
+            layer.needle = false;
+            layer.gradient = Some(template.clone());
+            let issues = layer.property_issues(&format!("film {:?}", f.name));
+            crate::structure::validation::ValidationIssue::gate(&issues, "assemble_stack")?;
+            film_warnings.extend(issues.iter().map(|i| i.message.clone()));
+            design.push(layer);
+            continue;
+        }
         if let Some(grad) = &f.gradient {
             // A5: nk_b must ride the film dict (never a fallback to the
             // film's own nk - a half-mixture is worse than a refusal),
@@ -222,6 +249,53 @@ pub fn run_design(
     cfg: PipelineConfig,
     needle_cfg: NeedleCycleConfig,
     lm: LmConfig,
+    callback: impl FnMut(usize, &super::pipeline::PipelinePhaseResult) -> Result<(), String>,
+) -> Result<(PipelineResult, DesignStack, Vec<String>), String> {
+    run_design_with_bounds(
+        ambient_name,
+        ambient_nk,
+        substrate_name,
+        substrate_nk,
+        films,
+        groups,
+        materials,
+        &BTreeMap::new(),
+        rules,
+        wavelengths,
+        angles,
+        spec,
+        cfg,
+        needle_cfg,
+        lm,
+        callback,
+    )
+}
+
+/// [`run_design`] with per-label thickness intervals (A4).
+///
+/// `bounds` is keyed by label: a film's name or a pool material's label,
+/// the names `rules` use. Each interval replaces the global clamps for the
+/// films of that label and the needles of that pool entry. It is added to
+/// the intervals the pool's [`ArrayMaterial`]s carry; a label given two
+/// different intervals, or naming neither a film nor a pool material, is
+/// refused.
+#[allow(clippy::too_many_arguments)]
+pub fn run_design_with_bounds(
+    ambient_name: &str,
+    ambient_nk: Vec<Complex64>,
+    substrate_name: &str,
+    substrate_nk: Vec<Complex64>,
+    films: &[ArrayFilm],
+    groups: &HashMap<String, Group>,
+    materials: Option<&[ArrayMaterial]>,
+    bounds: &BTreeMap<Arc<str>, ThicknessBounds>,
+    rules: &NeedleRules,
+    wavelengths: &[f64],
+    angles: &[Radians],
+    spec: &MeritSpec,
+    cfg: PipelineConfig,
+    needle_cfg: NeedleCycleConfig,
+    lm: LmConfig,
     mut callback: impl FnMut(usize, &super::pipeline::PipelinePhaseResult) -> Result<(), String>,
 ) -> Result<(PipelineResult, DesignStack, Vec<String>), String> {
     SmatrixContext::check_spec(spec)?;
@@ -234,6 +308,22 @@ pub fn run_design(
         groups,
         wavelengths,
     )?;
+    let mut material_bounds = BTreeMap::new();
+    for (label, b) in bounds {
+        let named = stack
+            .films()
+            .iter()
+            .any(|f| f.label.as_deref() == Some(&**label) || f.material == *label)
+            || materials.is_some_and(|ms| ms.iter().any(|m| m.name == **label));
+        if !named {
+            return Err(format!(
+                "thickness bounds: {label:?} names no film and no needle material"
+            ));
+        }
+        b.validate()
+            .map_err(|e| format!("thickness bounds for {label:?}: {e}"))?;
+        material_bounds.insert(label.clone(), *b);
+    }
     let pool = match materials {
         None => pool_from_layers(&stack, |_| true)?,
         Some(ms) => {
@@ -246,14 +336,31 @@ pub fn run_design(
                         wavelengths.len()
                     ));
                 }
+                if let Some(b) = m.thickness_bounds {
+                    b.validate()
+                        .map_err(|e| format!("needle material '{}': {e}", m.name))?;
+                    if let Some(given) = material_bounds.insert(Arc::from(m.name.as_str()), b)
+                        && given != b
+                    {
+                        return Err(format!(
+                            "thickness bounds: needle material '{}' is given two \
+                             different intervals",
+                            m.name
+                        ));
+                    }
+                }
             }
-            label_pool(
-                ms.iter()
-                    .map(|m| pool_entry(&m.name, Arc::from(m.nk.clone()))),
-            )?
+            label_pool_with_bounds(ms.iter().map(|m| {
+                (
+                    pool_entry(&m.name, Arc::from(m.nk.clone())),
+                    m.thickness_bounds,
+                )
+            }))?
         }
     };
+    stack.set_material_bounds(material_bounds)?;
     let pool = rules.apply(&mut stack, pool)?;
+    pool.validate_grammar(&stack, Some(rules))?;
     let (spec, dropped) = drop_infeasible(
         "run_design",
         spec,
@@ -584,6 +691,7 @@ mod tests {
                 optimize: true,
                 needle: true,
                 gradient: None,
+                interlayer: None,
             },
             ArrayFilm {
                 name: "H".to_string(),
@@ -599,6 +707,7 @@ mod tests {
                 optimize: true,
                 needle: true,
                 gradient: None,
+                interlayer: None,
             },
         ]
     }

@@ -128,6 +128,10 @@ pub enum LayerType {
     Ambient = 0,
     Film = 1,
     Substrate = 2,
+    /// A gradient interlayer between two plain films: it takes its
+    /// materials and, at expansion, its width from its neighbours (see
+    /// [`crate::structure::interlayer`]).
+    Interlayer = 3,
 }
 
 /// Composition role of an architect block (declared, never inferred).
@@ -184,7 +188,7 @@ impl_int_coercion!(
     OptMask,
     [Thickness, N, K, Roughness, InhDelta, Interface, Material]
 );
-impl_int_coercion!(LayerType, [Ambient, Film, Substrate]);
+impl_int_coercion!(LayerType, [Ambient, Film, Substrate, Interlayer]);
 impl_int_coercion!(BlockKind, [Stack, Films]);
 
 #[cfg(test)]
@@ -244,6 +248,7 @@ mod tests {
         assert_eq!(LayerType::Ambient.as_i32(), 0);
         assert_eq!(LayerType::Film.as_i32(), 1);
         assert_eq!(LayerType::Substrate.as_i32(), 2);
+        assert_eq!(LayerType::Interlayer.as_i32(), 3);
         assert_eq!(BlockKind::Stack.as_i32(), 0);
         assert_eq!(BlockKind::Films.as_i32(), 1);
     }

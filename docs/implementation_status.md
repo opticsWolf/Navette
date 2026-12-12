@@ -1,5 +1,11 @@
 # Navette Feature Plan — Implementation Status
 
+> **Historical snapshot, not current status.** This review covers the tree at
+> `31b8f6d` (0.6.42) on 2026-09-13. Everything it records as "not started" has
+> since shipped: the multi-environment work (F2.1–F2.4) in 0.7.1–0.7.4, the user
+> docs and examples (F3.1) in 0.7.5, and every release after them. Read the
+> "current status" of a feature in `CHANGELOG.md`, not here.
+
 Review of `docs/implementation_plan.md` (revision 4) against the tree at
 `31b8f6d` (`dev_feature`, 0.6.42), 2026-09-13.
 

@@ -49,6 +49,48 @@ impl ThicknessParam {
             ThicknessParam::Span { rows, .. } => rows.iter().map(|&r| stack.films()[r].d_nm).sum(),
         }
     }
+
+    /// Is this a gradient interlayer's width or one of its neighbours'
+    /// rows? Their floor is zero under every thin-layer policy: the
+    /// interlayer may consume its neighbours, and an interlayer squeezed to
+    /// nothing is still there to grow back. With the three rows each `>= 0`
+    /// the search covers exactly the stored designs whose interlayer is not
+    /// cut (`d_g <= d_a + d_b`), the bound refreshed at every step.
+    pub(crate) fn in_interlayer(&self, stack: &DesignStack) -> bool {
+        match self {
+            ThicknessParam::Row(i) => stack.row_in_interlayer(*i),
+            ThicknessParam::Span { rows, .. } => {
+                rows.first().is_some_and(|&r| stack.row_in_interlayer(r))
+            }
+        }
+    }
+
+    /// A4: the parameter's closed interval, when every contributing row has
+    /// a material interval.
+    ///
+    /// A span's rows share one total `D` with frozen fractions
+    /// `phi_r = d_r / D0`; each row's interval `[lo_r, hi_r]` therefore
+    /// gives `D >= lo_r / phi_r` and `D <= hi_r / phi_r`. The span's
+    /// interval is the intersection. An empty or degenerate intersection
+    /// is refused by the caller, never silently clamped away.
+    pub(crate) fn bounds(&self, stack: &DesignStack) -> Option<(f64, f64)> {
+        match self {
+            ThicknessParam::Row(i) => stack.bounds_for_film(*i).map(|b| (b.min_nm, b.max_nm)),
+            ThicknessParam::Span { rows, fractions } => {
+                let mut lo = f64::NEG_INFINITY;
+                let mut hi = f64::INFINITY;
+                for (&r, &phi) in rows.iter().zip(fractions.iter()) {
+                    if !(phi.is_finite() && phi > 0.0) {
+                        return None;
+                    }
+                    let b = stack.bounds_for_film(r)?;
+                    lo = lo.max(b.min_nm / phi);
+                    hi = hi.min(b.max_nm / phi);
+                }
+                (lo <= hi).then_some((lo, hi))
+            }
+        }
+    }
 }
 
 /// The parameter list for one `refine_thicknesses` call.
@@ -65,7 +107,14 @@ pub(crate) fn thickness_params(stack: &DesignStack) -> Vec<ThicknessParam> {
         if stack.span_is_scalable(sp) {
             let rows: Vec<usize> = (sp.bulk_start..sp.end).collect();
             let d0: f64 = rows.iter().map(|&r| films[r].d_nm).sum();
-            let fractions: Vec<f64> = rows.iter().map(|&r| films[r].d_nm / d0).collect();
+            // A span of empty rows (a gradient interlayer its neighbours
+            // squeezed to nothing) has no fractions to freeze; its rows are
+            // equal steps of the profile, so it grows back evenly.
+            let fractions: Vec<f64> = if d0 > 0.0 {
+                rows.iter().map(|&r| films[r].d_nm / d0).collect()
+            } else {
+                vec![1.0 / rows.len() as f64; rows.len()]
+            };
             params.push(ThicknessParam::Span { rows, fractions });
         } else {
             for r in sp.bulk_start..sp.end {

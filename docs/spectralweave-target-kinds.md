@@ -46,12 +46,12 @@ regenerates it).
 <!-- target-matrix:end -->
 
 Every row but colour accepts every kind (`e`/`a`/`b`/`r`/`c`), `band`,
-point weights and `integral`; intensity rows take linear or log
-normalization, phase rows linear or phase. Colour is `Exact` and linear
-only (*Color demands*). Not available in synthesis (the engine computes
-them, the merit does not): differential phase in reflection (`PDrs`,
-`PDrp`), dispersion of the back elements, Stokes parameters of the back
-elements, and the `complex` transform.
+point weights and `integral`; intensity rows take linear, log or
+`absolute` normalization, phase rows linear or phase. Colour is `Exact`
+and linear only (*Color demands*). Not available in synthesis (the engine
+computes them, the merit does not): differential phase in reflection
+(`PDrs`, `PDrp`), dispersion of the back elements, Stokes parameters of
+the back elements, and the `complex` transform.
 
 1. Not computable when the exit medium absorbs over the demand's
    wavelengths: light coming from inside an absorbing half-space has no
@@ -103,11 +103,36 @@ is divided by the **raw** tolerance. Consequences:
 | `log` | $1/mean(\|log_{10}\|)$ | log₁₀·nf | fraction of the mean log magnitude |
 | `phase` | $1$ | raw (radians) | absolute radians |
 | `complex` | $1$ | raw (no normalization) | raw units |
+| `absolute` | $1$ | raw (resolves as `linear`) | **raw units** of the quantity |
 | `auto` | log iff all-positive and max/min ≥ 100×, else linear | — | — |
 
 So `tolerances=[0.05]` on an R ~ 0.5 curve is an effective absolute window
 of 0.025 (5% of the mean) — tolerances are **relative to the curve level**,
-not absolute, except in phase/complex modes. The same triple
+not absolute, except in phase/complex/absolute modes. Any other mode
+string is refused at intake (it used to resolve as `auto`).
+
+**Small levels.** The level is the curve mean, so a low curve tightens its
+tolerances by the same factor. At `tolerances=0.005` (default `auto`, so
+`linear`):
+
+| target curve | nf | effective raw window | merit weight vs R = 0 |
+|---|---|---|---|
+| R = 0 everywhere | 1 (all-zero guard) | ±0.005 | 1× |
+| R = 0.0045 | 222 | ±2.25e-5 | ≈ 49,000× |
+| R = 1e-15 | 1e15 | ±5e-18 | 1e30× |
+| [0, 0, 0.0045, 0.0045, 0.0045] | 370 | ±1.35e-5 at **every** point | ≈ 137,000× |
+
+Two consequences: a demand that reads as continuous (R = 0 vs R ≤ 0.45%)
+is weighted discontinuously, and because one mean serves the whole curve,
+splitting or merging curves changes the weights (the R = 0 points of the
+last row inherit the 0.45% points' window). For R/T/A error bars use
+`normalization_mode="absolute"`, which reads `tolerances` and `band` as raw
+R/T/A at every level. An R/T/A/RB/TB/AB curve that resolves `linear` with
+nf > 20 (mean below 0.05) raises a `UserWarning` saying so, from both
+`TargetCollection.build_weaver()` and `build_merit_spec()`. `phase=True`
+demands are exempt: compilation drops their factor.
+
+The same triple
 (normalized, nf, floored tolerances) feeds `calculate_merit`, `MeritSpec`
 and the fold, so all three agree by construction.
 
@@ -127,7 +152,15 @@ Resolution scope and guards:
 - Tolerance floor (`tolerance_floor`, default 1e-12) clamps near-zero
   tolerances so the merit can never divide by zero.
 - `complex` is currently **raw-scale linear** (real f64 data, nf = 1) —
-  an opt-out of normalization, not complex-number support.
+  an opt-out of normalization, not complex-number support. `absolute` is
+  the same arithmetic under a name that says what it means; it exports as
+  `mode == "linear"` with `norm_factor == 1`, so every converter and the
+  fold read it unchanged. Stokes labels, forced `linear` otherwise (they are
+  signed, never log), keep `absolute` when asked for it.
+- The zero-mean guard has its own edge: a signed curve that *almost*
+  cancels scales by its tiny mean. S1R = [-1, -1, 1, 1] resolves nf = 1,
+  [-1, -1, 1, 1.001] nf = 4000. Use `absolute` for signed curves near
+  zero mean.
 
 ## Weights, count normalization, integral targets
 
@@ -233,7 +266,10 @@ side for log (symmetric approximation otherwise; avoid huge relative
 bands on log targets). Negative bands are rejected in Python and floored
 in Rust. Omitting `band`:
 
-- `r` falls back to `tol` as the half-width (dead-band of ±tolerance);
+- `r` falls back to `tol` as the half-width (dead-band of ±tolerance).
+  The tolerance lives in the scaled space, so in `linear` that box is
+  ±tol × curve mean in raw units, whereas an explicit `band` is raw: the
+  two differ by the mean. Under `absolute` (nf = 1) they coincide;
 - `c` degrades gracefully to `e`.
 
 `MeritSpec` accepts an empty `band` array meaning all-zero (unused).

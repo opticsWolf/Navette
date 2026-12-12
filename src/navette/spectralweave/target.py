@@ -31,7 +31,7 @@ TargetType = Literal["a", "b", "e", "r", "c"]
 #: Labels that are phase quantities by definition (raw values, phase=True).
 _PHASE_ONLY = ("PDts", "PDtp", "RetR", "RetT", "DeltaR", "DeltaT",
                "GDR", "GDT", "GDDR", "GDDT", "TODR", "TODT", "FODR", "FODT")
-NormalizationMode = Literal["auto", "linear", "log", "phase", "complex"]
+NormalizationMode = Literal["auto", "linear", "log", "phase", "complex", "absolute"]
 
 # ---------------------------------------------------------------------------
 # 1. Target data classes (user-facing inputs)
@@ -126,7 +126,16 @@ class SpectralTarget:
     ``band`` is a per-point half-width in raw units (scalar broadcasts);
     omit it and ``r`` falls back to ±``tolerances``, ``c`` to ``e``.
     Tolerances are fractions of the curve level (linear/log), absolute
-    radians (phase) — see ``docs/spectralweave-target-kinds.md``.
+    radians (phase), raw units (``"absolute"``) — see
+    ``docs/spectralweave-target-kinds.md``. In ``linear`` the level is ONE
+    mean for the whole curve, so a curve of R = 0.0045 reads
+    ``tolerances=0.005`` as ±2.25e-5 raw R, while an all-zero curve reads
+    it as ±0.005; and the fallback ``r`` box is ±``tolerances`` × that
+    mean, not ±``tolerances`` raw. ``normalization_mode="absolute"`` reads
+    tolerances and band both as raw units of the quantity (nf = 1), the
+    usual reading for R/T/A error bars. An R/T/A curve whose linear
+    normalization tightens its tolerances more than 20x (mean below 0.05)
+    raises a ``UserWarning`` pointing at ``"absolute"``.
     ``weight`` multiplies the target's merit sum (default 1; relative
     importance across targets — the 200-pt vs 10-pt density question).
     ``weights`` (one per point) or ``weight_profile`` multiply ``weight``
@@ -223,7 +232,9 @@ class SpectralTarget:
 class AngularTarget:
     """One constraint curve: value vs angle at fixed wavelength.
 
-    Same ``kind``/``band`` semantics as :class:`SpectralTarget`.
+    Same ``kind``/``band``/``normalization_mode`` semantics as
+    :class:`SpectralTarget`; the normalization resolves once over the whole
+    angle curve.
     """
     wavelength:   float
     values:       np.ndarray

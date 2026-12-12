@@ -213,9 +213,12 @@ impl Architect {
             }
             let roles: Vec<LayerType> = layers.iter().map(|l| l.layer_type).collect();
             if block.kind == BlockKind::Films {
-                if roles.iter().any(|r| *r != LayerType::Film) {
+                if roles
+                    .iter()
+                    .any(|r| *r != LayerType::Film && *r != LayerType::Interlayer)
+                {
                     issues.push(ValidationIssue::error(format!(
-                        "Block {b} ('{}'): FILMS block must hold FILM rows only.",
+                        "Block {b} ('{}'): FILMS block must hold FILM rows only (and interlayers).",
                         block.label
                     )));
                 }

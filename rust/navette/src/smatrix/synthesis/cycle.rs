@@ -26,7 +26,8 @@ use crate::smatrix::synthesis::needle_pass::{
 };
 use crate::smatrix::synthesis::pipeline::SpectralInputs;
 use crate::smatrix::synthesis::structure::{
-    DesignStack, EdgeMaterial, EdgeMaterials, LayerSpec, edge_allows, is_edge_material,
+    DesignStack, EdgeMaterial, EdgeMaterials, LayerSpec, ThicknessBounds, edge_allows,
+    is_edge_material,
 };
 use crate::structure::Span;
 
@@ -156,7 +157,7 @@ pub struct Insertion {
 /// roughness it sits on. Returns `None` for a smooth boundary. `b` is the
 /// boundary above row `b` (`films.len()`: the substrate side); its
 /// interface is solver slot `b + 1`, read from the capped arrays.
-fn rough_boundary_start_nm(
+pub(crate) fn rough_boundary_start_nm(
     sa: &crate::smatrix::synthesis::structure::SolverArrays,
     b: usize,
     seed_nm: f64,
@@ -188,6 +189,10 @@ fn rough_boundary_start_nm(
 #[derive(Clone, Debug, Default)]
 pub struct MaterialPool {
     materials: Vec<LayerSpec>,
+    /// A4: one optional interval per entry, index-aligned with `materials`.
+    /// Empty has the same meaning as one `None` per entry: the historical
+    /// global clamp fallback.
+    bounds: Vec<Option<ThicknessBounds>>,
     /// `allowed[h][m]`: may a film of entry `h` take a needle of entry
     /// `m`? `None`: every pair of different index.
     allowed: Option<Vec<Vec<bool>>>,
@@ -211,8 +216,10 @@ impl std::ops::Deref for MaterialPool {
 
 impl From<Vec<LayerSpec>> for MaterialPool {
     fn from(materials: Vec<LayerSpec>) -> Self {
+        let bounds = vec![None; materials.len()];
         MaterialPool {
             materials,
+            bounds,
             ..Default::default()
         }
     }
@@ -222,6 +229,211 @@ impl MaterialPool {
     /// The empty pool: the needle pass inserts nothing.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A4: the intervals index-aligned with the pool entries. An empty
+    /// slice means no entry has one.
+    pub fn thickness_bounds(&self) -> &[Option<ThicknessBounds>] {
+        &self.bounds
+    }
+
+    /// A4: the interval for entry `m`, if one was supplied.
+    pub fn thickness_bounds_for(&self, m: usize) -> Option<ThicknessBounds> {
+        self.bounds.get(m).copied().flatten()
+    }
+
+    /// A4: attach intervals to the entries. `bounds` must either be empty
+    /// (the compatibility case) or have one item per entry.
+    pub fn with_thickness_bounds(
+        mut self,
+        bounds: Vec<Option<ThicknessBounds>>,
+    ) -> Result<Self, String> {
+        if bounds.is_empty() {
+            self.bounds = vec![None; self.materials.len()];
+            return Ok(self);
+        }
+        if bounds.len() != self.materials.len() {
+            return Err(format!(
+                "material pool: {} thickness bounds for {} entries",
+                bounds.len(),
+                self.materials.len()
+            ));
+        }
+        for b in bounds.iter().flatten() {
+            b.validate()?;
+        }
+        self.bounds = bounds;
+        Ok(self)
+    }
+
+    /// A4: give every entry without an interval of its own the stack's
+    /// interval for that material ([`DesignStack::bounds_for`]). A pool
+    /// built from `LayerSpec`s (the Python `NeedlePipeline` door, or
+    /// [`pool_from_layers`]) carries no intervals, while the stack it runs
+    /// on may; without this the seed would go in unclamped and the stack
+    /// would refuse it. An entry's own interval wins, and a stack without
+    /// intervals leaves the pool unchanged.
+    pub fn inherit_stack_bounds(mut self, stack: &DesignStack) -> Self {
+        if stack.material_bounds().is_empty() {
+            return self;
+        }
+        self.bounds.resize(self.materials.len(), None);
+        for (b, entry) in self.bounds.iter_mut().zip(&self.materials) {
+            if b.is_none() {
+                *b = stack.bounds_for(entry);
+            }
+        }
+        self
+    }
+
+    /// A4: clamp a needle seed thickness into entry `m`'s interval. No
+    /// interval leaves the seed unchanged.
+    pub fn clamp_seed_thickness(&self, m: usize, d_nm: f64) -> f64 {
+        self.thickness_bounds_for(m).map_or(d_nm, |b| b.clamp(d_nm))
+    }
+
+    /// A4: refuse a film that is outside the interval of the entry it
+    /// matches. A film whose entry cannot be identified is left to the
+    /// stack's own bounds check.
+    pub fn validate_thickness(&self, film: &LayerSpec) -> Result<(), String> {
+        let Some(m) = self.host_entry(film)? else {
+            return Ok(());
+        };
+        if let Some(b) = self.thickness_bounds_for(m)
+            && !b.contains(film.d_nm)
+        {
+            return Err(format!(
+                "material {:?} is {:.6} nm, outside its thickness bounds [{:.6}, {:.6}] nm",
+                film.material, film.d_nm, b.min_nm, b.max_nm
+            ));
+        }
+        Ok(())
+    }
+
+    /// A4/B6: one native grammar check for a finished stack.
+    ///
+    /// Checks, in order:
+    ///  * every film is inside its material interval;
+    ///  * every needle has at least one adjacent host that accepts it under
+    ///    the insertion rules (the host may be on either side; a needle at
+    ///    an edge uses the one film beside it). Adjacent films of the
+    ///    needle's own material count as one layer with it, so the host is
+    ///    looked for beyond them;
+    ///  * when `rules` are supplied, the stack's current edge layers comply
+    ///    with the outer/inner lists.
+    ///
+    /// This validates an existing stack; insertion itself remains
+    /// transactional in [`super::staged::insert`], which restores the stack
+    /// if this check refuses the result.
+    pub fn validate_grammar(
+        &self,
+        stack: &DesignStack,
+        rules: Option<&NeedleRules>,
+    ) -> Result<(), String> {
+        let films = stack.films();
+        for film in films {
+            self.validate_thickness(film)?;
+        }
+        for (i, film) in films.iter().enumerate() {
+            if !film.is_needle() {
+                continue;
+            }
+            let label = film
+                .label
+                .as_deref()
+                .ok_or_else(|| format!("needle {:?} has no material label", film.material))?;
+            let m = self.label_index(label, "stack needle")?;
+            // Adjacent films of one material are one physical layer: the
+            // clamp sweep can remove a needle from between two pieces of
+            // its host, leaving them side by side. The needle's hosts are
+            // the films beyond that run, and so are its edges.
+            let mut a = i;
+            while a > 0 && films[a - 1].same_material(film) {
+                a -= 1;
+            }
+            let mut b = i;
+            while b + 1 < films.len() && films[b + 1].same_material(film) {
+                b += 1;
+            }
+            let beside = [a.checked_sub(1).map(|j| &films[j]), films.get(b + 1)];
+            let mut host_seen = false;
+            let mut accepted = false;
+            for host in beside.into_iter().flatten() {
+                if !host.needle {
+                    continue;
+                }
+                host_seen = true;
+                if self.accepts(host, m)? {
+                    accepted = true;
+                    break;
+                }
+            }
+            if host_seen && !accepted {
+                return Err(format!(
+                    "needle {:?} ({:?}) has no adjacent host that accepts it under the insertion rules",
+                    film.material, label
+                ));
+            }
+            if host_seen {
+                continue;
+            }
+            // A needle on an edge (or beside only needles) must be allowed
+            // by that edge's list; otherwise it has no host at all.
+            let edges = stack.edge_materials();
+            let listed = |list: &Option<Vec<EdgeMaterial>>| {
+                list.as_ref()
+                    .is_none_or(|l| l.iter().any(|e| is_edge_material(e, film)))
+            };
+            let edge_ok = if a == 0 {
+                listed(&edges.outer)
+            } else if b + 1 == films.len() {
+                listed(&edges.inner)
+            } else {
+                false
+            };
+            if !edge_ok {
+                let adjacent: Vec<String> = beside
+                    .into_iter()
+                    .flatten()
+                    .map(|f| {
+                        format!(
+                            "{:?}(needle={}, optimize={}, label={:?}, is_needle={})",
+                            f.material,
+                            f.needle,
+                            f.optimize,
+                            f.label,
+                            f.is_needle()
+                        )
+                    })
+                    .collect();
+                return Err(format!(
+                    "needle {:?} ({:?}) has no adjacent host and is not on an allowed edge; adjacent: [{}]",
+                    film.material,
+                    label,
+                    adjacent.join(", ")
+                ));
+            }
+        }
+        if let Some(rules) = rules {
+            let allowed = self.edge_materials(rules.outer.as_deref(), rules.inner.as_deref())?;
+            if let Some(first) = stack.spans().first()
+                && !edge_allows(&allowed.outer, films, first)
+            {
+                return Err(format!(
+                    "outer edge {:?} is not on the allowed edge list",
+                    films.first().map(|f| f.material.as_ref()).unwrap_or("")
+                ));
+            }
+            if let Some(last) = stack.spans().last()
+                && !edge_allows(&allowed.inner, films, last)
+            {
+                return Err(format!(
+                    "inner edge {:?} is not on the allowed edge list",
+                    films.last().map(|f| f.material.as_ref()).unwrap_or("")
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// W7: the entry `film` is made of. A labelled film is its label's
@@ -314,6 +526,42 @@ impl MaterialPool {
         Ok(self)
     }
 
+    /// May a needle of entry `m` go on boundary locus `gap` of the shared
+    /// design? `stacks` are the K expanded assemblies, as returned by
+    /// [`CompiledEnvironments::expand`].
+    ///
+    /// This is the public door to the joint rule used by the needle
+    /// sweep: it computes each environment's placement of the locus and
+    /// applies the same host, neighbour, edge, and interface-slice checks.
+    /// The query never moves a film; it is read-only.
+    pub fn gap_accepts_needle(
+        &self,
+        envs: &CompiledEnvironments,
+        stacks: &[DesignStack],
+        gap: Gap,
+        m: usize,
+    ) -> Result<bool, String> {
+        if m >= self.materials.len() {
+            return Err(format!(
+                "gap acceptance: material index {m} is outside the pool of {} entries",
+                self.materials.len()
+            ));
+        }
+        if stacks.len() != envs.n_envs() {
+            return Err(format!(
+                "gap acceptance: got {} expanded stack(s), the design has {} environment(s)",
+                stacks.len(),
+                envs.n_envs()
+            ));
+        }
+        let places: Vec<Vec<GapPlace>> = stacks
+            .iter()
+            .enumerate()
+            .map(|(e, st)| envs.gap_places(e, st.spans(), st.films().len(), gap))
+            .collect();
+        self.gap_accepts(envs, stacks, gap, &places, m)
+    }
+
     /// The edge materials named by `outer` and `inner` (pool labels).
     pub fn edge_materials(
         &self,
@@ -358,7 +606,7 @@ impl MaterialPool {
 
     /// The `sites` of `stack` that accept a needle of entry `m`. Filtering
     /// whole rows keeps each surviving row's steps intact.
-    fn sites_for(
+    pub(crate) fn sites_for(
         &self,
         m: usize,
         stack: &DesignStack,
@@ -374,12 +622,38 @@ impl MaterialPool {
     }
 
     /// Does site `s` of `stack` accept a needle of entry `m`?
-    fn accepts_site(&self, m: usize, stack: &DesignStack, s: &ScanSite) -> Result<bool, String> {
+    pub(crate) fn accepts_site(
+        &self,
+        m: usize,
+        stack: &DesignStack,
+        s: &ScanSite,
+    ) -> Result<bool, String> {
         if s.boundary {
             self.boundary_accepts(stack, s.film_idx, m)
         } else {
-            self.accepts(&stack.films()[s.film_idx], m)
+            Ok(self.accepts(&stack.films()[s.film_idx], m)?
+                && self.split_keeps_host_legal(stack, s)?)
         }
+    }
+
+    /// A4: does splitting the host at interior site `s` leave both host
+    /// pieces inside the host's material interval? A split keeps `depth`
+    /// above the needle and `d - depth` below it; a piece under the host's
+    /// minimum would be an illegal film, so the site is not a candidate
+    /// (rather than a candidate the insertion then refuses). Both interval
+    /// sources are honoured: the stack's (what the LM reads) and the pool
+    /// entry's (what [`Self::validate_grammar`] reads). A host without an
+    /// interval keeps every site, bit for bit the pre-A4 set.
+    fn split_keeps_host_legal(&self, stack: &DesignStack, s: &ScanSite) -> Result<bool, String> {
+        let host = &stack.films()[s.film_idx];
+        let top = s.depth_into_layer_nm;
+        let bottom = host.d_nm - s.depth_into_layer_nm;
+        let legal =
+            |b: Option<ThicknessBounds>| b.is_none_or(|b| top >= b.min_nm && bottom >= b.min_nm);
+        let pool_bounds = self
+            .host_entry(host)?
+            .and_then(|e| self.thickness_bounds_for(e));
+        Ok(legal(stack.bounds_for(host)) && legal(pool_bounds))
     }
 
     /// May a needle of entry `m` go on the boundary above row `b` (`b ==
@@ -407,6 +681,15 @@ impl MaterialPool {
             return Ok(false);
         }
         let neighbours = [b.checked_sub(1), (b < n).then_some(b)];
+        // A gradient interlayer's neighbours are its materials: nothing
+        // goes between them and it (a needle splits a neighbour instead).
+        if neighbours
+            .into_iter()
+            .flatten()
+            .any(|row| stack.span_is_interlayer(stack.span_index_of_row(row)))
+        {
+            return Ok(false);
+        }
         for row in neighbours.into_iter().flatten() {
             let sp = stack.spans()[stack.span_index_of_row(row)];
             if !sp.is_singleton_bulk() {
@@ -453,6 +736,11 @@ impl MaterialPool {
         places: &[Vec<GapPlace>],
         m: usize,
     ) -> Result<bool, String> {
+        // A gradient interlayer's neighbours are its materials: nothing goes
+        // between them and it (a needle splits a neighbour instead).
+        if envs.gap_touches_interlayer(gap) {
+            return Ok(false);
+        }
         let needle = &self.materials[m];
         let (above, below) = envs.gap_neighbours(gap);
         let design: Vec<usize> = [above, below].into_iter().flatten().collect();
@@ -632,11 +920,30 @@ pub fn pool_entry(label: &str, nk: Arc<[Complex64]>) -> LayerSpec {
 /// an error. Two labels of one index stay two entries (see
 /// [`MaterialPool`]).
 pub fn label_pool(entries: impl IntoIterator<Item = LayerSpec>) -> Result<MaterialPool, String> {
+    label_pool_with_bounds(entries.into_iter().map(|e| (e, None)))
+}
+
+/// [`label_pool`] plus one optional A4 interval per source entry. A dropped
+/// duplicate keeps the first non-`None` interval.
+pub fn label_pool_with_bounds(
+    entries: impl IntoIterator<Item = (LayerSpec, Option<ThicknessBounds>)>,
+) -> Result<MaterialPool, String> {
     let mut out: Vec<LayerSpec> = Vec::new();
-    for e in entries {
-        match out.iter().find(|m| m.material == e.material) {
-            None => out.push(e),
-            Some(m) if m.nk == e.nk => {}
+    let mut bounds: Vec<Option<ThicknessBounds>> = Vec::new();
+    for (e, b) in entries {
+        if let Some(b) = b {
+            b.validate()?;
+        }
+        match out.iter().position(|m| m.material == e.material) {
+            None => {
+                out.push(e);
+                bounds.push(b);
+            }
+            Some(i) if out[i].nk == e.nk => {
+                if bounds[i].is_none() {
+                    bounds[i] = b;
+                }
+            }
             Some(_) => {
                 return Err(format!(
                     "needle pool: material {:?} is given two different indices",
@@ -645,7 +952,11 @@ pub fn label_pool(entries: impl IntoIterator<Item = LayerSpec>) -> Result<Materi
             }
         }
     }
-    Ok(out.into())
+    MaterialPool {
+        materials: out,
+        ..Default::default()
+    }
+    .with_thickness_bounds(bounds)
 }
 
 /// A fresh needle of pool entry `m`, `d_nm` thick, named apart from every
@@ -680,21 +991,21 @@ pub fn pool_from_layers(
     stack: &DesignStack,
     keep: impl Fn(usize) -> bool,
 ) -> Result<MaterialPool, String> {
-    let mut entries: Vec<LayerSpec> = Vec::new();
+    let mut entries: Vec<(LayerSpec, Option<ThicknessBounds>)> = Vec::new();
     for sp in stack.spans() {
         if !(sp.is_singleton_bulk() && keep(sp.bulk_start)) {
             continue;
         }
         let l = &stack.films()[sp.bulk_start];
         match &l.label {
-            Some(label) => entries.push(pool_entry(label, l.nk.clone())),
-            None if !entries.iter().any(|m| m.nk == l.nk) => {
-                entries.push(pool_entry(&l.material, l.nk.clone()))
+            Some(label) => entries.push((pool_entry(label, l.nk.clone()), stack.bounds_for(l))),
+            None if !entries.iter().any(|(m, _)| m.nk == l.nk) => {
+                entries.push((pool_entry(&l.material, l.nk.clone()), stack.bounds_for(l)))
             }
             None => {}
         }
     }
-    label_pool(entries)
+    label_pool_with_bounds(entries)
 }
 
 /// F2.3: one candidate locus, agreed on by every environment.
@@ -713,8 +1024,8 @@ struct JointCandidate {
 
 /// Where a joint needle goes: inside a design film, or on a boundary
 /// locus as a new design film.
-#[derive(Clone, Copy, Debug)]
-enum JointSite {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointSite {
     Interior {
         /// Index into `CompiledEnvironments::slots`.
         slot: usize,
@@ -732,6 +1043,55 @@ struct JointSweep {
     gtot: f64,
     n_sites: usize,
     rough: Vec<(Gap, usize, f64)>,
+}
+
+/// One joint-site candidate from the public spectral scan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointNeedleCandidate {
+    pub site: JointSite,
+    /// Pool index of the winning needle material.
+    pub material: usize,
+    /// ΣP over environments; negative means an improvement.
+    pub p: f64,
+}
+
+/// Read-only result of [`joint_needle_scan`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointNeedleScan {
+    pub best: Option<JointNeedleCandidate>,
+    /// Gain shift summed over the K folds, for a convergence test.
+    pub gain_shift: f64,
+    /// Number of admissible interior design sites.
+    pub sites: usize,
+    /// Boundary loci left to a trial: (locus, pool index, start thickness).
+    pub rough: Vec<(Gap, usize, f64)>,
+}
+
+/// A2/F2.3 public door: the joint analytic sweep without insertion.
+///
+/// This is the spectral joint scan the bridge and a DQD loop need. It is
+/// read-only: it never inserts, polishes, or mutates the design. The best
+/// candidate is the most negative ΣP; `rough` lists boundary loci whose plane
+/// is not analytic and therefore needs a trial rather than a P score.
+pub fn joint_needle_scan<C: DesignContext + ?Sized>(
+    ctx: &C,
+    stack: &DesignStack,
+    spectral: &SpectralInputs,
+    pool: &MaterialPool,
+    cfg: &NeedleCycleConfig,
+) -> Result<JointNeedleScan, String> {
+    let mut refold_s = 0.0;
+    let sweep = joint_needle_sweep(ctx, stack, spectral, pool, cfg, &mut refold_s)?;
+    Ok(JointNeedleScan {
+        best: sweep.best.map(|candidate| JointNeedleCandidate {
+            site: candidate.site,
+            material: candidate.material,
+            p: candidate.p,
+        }),
+        gain_shift: sweep.gtot,
+        sites: sweep.n_sites,
+        rough: sweep.rough,
+    })
 }
 
 /// F2.3: the joint analytic sweep — K scans, one candidate.
@@ -1153,7 +1513,9 @@ pub fn run_needle_cycles<C: DesignContext + ?Sized>(
                             depth_into_layer_nm: site.depth_into_layer_nm,
                             material: mat.material.clone(),
                             boundary: site.boundary,
-                            seed_nm: cfg.needle_seed_thickness_nm,
+                            // A4: the seed goes in at the nearest
+                            // thickness its material allows.
+                            seed_nm: pool.clamp_seed_thickness(m, cfg.needle_seed_thickness_nm),
                         },
                         mat,
                         p,
@@ -1177,26 +1539,22 @@ pub fn run_needle_cycles<C: DesignContext + ?Sized>(
         // (insertion, material, P if scored by P, improvement it promises)
         let mut best: Option<(Insertion, &LayerSpec, Option<f64>, f64)> =
             best.map(|(ins, mat, p)| {
-                (
-                    ins,
-                    mat,
-                    Some(p),
-                    -(p + gtot) * cfg.needle_seed_thickness_nm,
-                )
+                let seed_nm = ins.seed_nm;
+                (ins, mat, Some(p), -(p + gtot) * seed_nm)
             });
 
         // Rough boundary sites: the merit with the needle in place, at its
         // start thickness. The trials count to the scan's time.
         let t0 = tick(cfg.record_timing);
-        for (mat, mat_sites) in pool.iter().zip(&rough_per_material) {
+        for (m, (mat, mat_sites)) in pool.iter().zip(&rough_per_material).enumerate() {
             for site in mat_sites {
-                let d0 = rough_boundary_start_nm(
-                    &sa,
-                    site.film_idx,
-                    cfg.needle_seed_thickness_nm,
-                    stack.roughness_cap(),
-                )
-                .expect("rough sites were picked by the same test");
+                let seed_nm = pool.clamp_seed_thickness(m, cfg.needle_seed_thickness_nm);
+                let d0 =
+                    rough_boundary_start_nm(&sa, site.film_idx, seed_nm, stack.roughness_cap())
+                        .expect("rough sites were picked by the same test");
+                // A4: the roughness lift may not carry the start past the
+                // material's ceiling.
+                let d0 = pool.clamp_seed_thickness(m, d0);
                 let mut trial = stack.clone();
                 trial.insert_film_at_boundary(site.film_idx, new_needle(stack.films(), mat, d0))?;
                 let gain = current_mf - ctx.evaluate_merit(&trial)?;
@@ -1260,6 +1618,9 @@ pub fn run_needle_cycles<C: DesignContext + ?Sized>(
                 } else {
                     stack.insert_needle_seed(ins.film_idx, ins.depth_into_layer_nm, seed)?;
                 }
+                // A4/B6: the inserted stack must still satisfy the pool's
+                // bounds and insertion grammar before it is optimized.
+                pool.validate_grammar(stack, None)?;
 
                 // 5. Re-optimize.
                 let t0 = tick(cfg.record_timing);
@@ -1327,14 +1688,10 @@ fn joint_cycle<C: DesignContext + ?Sized>(
     // reference, and the joint merit charges all of them.
     // (site, material, P if scored by P, seed thickness, improvement it promises)
     let mut best: Option<(JointSite, usize, Option<f64>, f64, f64)> = sweep.best.map(|c| {
-        let predicted = -(c.p + sweep.gtot) * cfg.needle_seed_thickness_nm;
-        (
-            c.site,
-            c.material,
-            Some(c.p),
-            cfg.needle_seed_thickness_nm,
-            predicted,
-        )
+        // A4: the seed goes in at the nearest thickness its material allows.
+        let seed_nm = pool.clamp_seed_thickness(c.material, cfg.needle_seed_thickness_nm);
+        let predicted = -(c.p + sweep.gtot) * seed_nm;
+        (c.site, c.material, Some(c.p), seed_nm, predicted)
     });
 
     // Rough boundary loci: the joint merit with the needle in place in
@@ -1343,6 +1700,7 @@ fn joint_cycle<C: DesignContext + ?Sized>(
     // count to the scan's time.
     let t0 = tick(cfg.record_timing);
     for &(gap, m, d0) in &sweep.rough {
+        let d0 = pool.clamp_seed_thickness(m, d0);
         let lost = || "joint needle: the context lost its environments".to_string();
         let film = new_needle(stack.films(), &pool[m], d0);
         let mut trial = stack.clone();
@@ -1513,6 +1871,77 @@ mod tests {
 
     fn pool_h() -> MaterialPool {
         vec![entry("H", 2.35)].into()
+    }
+
+    /// B6: an existing needle whose host refuses it under the insertion
+    /// rules is refused by the native grammar check.
+    #[test]
+    fn grammar_rejects_a_needle_its_host_does_not_accept() {
+        let l = entry("L", 1.45);
+        let h = entry("H", 2.35);
+        let rules = BTreeMap::from([("L".to_string(), Vec::<String>::new())]);
+        let pool = label_pool(vec![l, h.clone()])
+            .unwrap()
+            .with_insert_rules(&rules)
+            .unwrap();
+
+        let film = LayerSpec::constant("L", 1.45, 0.0, 60.0, 1);
+        let needle = new_needle(std::slice::from_ref(&film), &h, 10.0);
+        let stack = DesignStack::with_films(
+            LayerSpec::constant("air", 1.0, 0.0, 0.0, 1),
+            LayerSpec::constant("sub", 1.52, 0.0, 0.0, 1),
+            vec![film.clone(), needle, film],
+        )
+        .unwrap();
+        let err = pool.validate_grammar(&stack, None).unwrap_err();
+        assert!(err.contains("no adjacent host"), "{err}");
+    }
+
+    /// The clamp sweep can remove a needle from between two pieces of its
+    /// split host needle, leaving `L#1 | L#1 | H` at the outer edge. The
+    /// two pieces are one layer, and its host is the H beyond them (CI:
+    /// the broadband retarder smoke test aborted on exactly this stack).
+    #[test]
+    fn grammar_reads_adjacent_pieces_of_one_material_as_one_layer() {
+        let l = entry("L", 1.45);
+        let h = entry("H", 2.35);
+        let pool = label_pool(vec![l.clone(), h.clone()]).unwrap();
+        let host = LayerSpec::constant("H", 2.35, 0.0, 100.0, 1);
+        let piece = new_needle(std::slice::from_ref(&host), &l, 20.0);
+        let stack = DesignStack::with_films(
+            LayerSpec::constant("air", 1.0, 0.0, 0.0, 1),
+            LayerSpec::constant("sub", 1.52, 0.0, 0.0, 1),
+            vec![piece.clone(), piece.clone(), host.clone()],
+        )
+        .unwrap();
+        pool.validate_grammar(&stack, None).unwrap();
+
+        // A run with no accepting host beyond it is still refused.
+        let rules = BTreeMap::from([("H".to_string(), Vec::<String>::new())]);
+        let strict = label_pool(vec![l, h])
+            .unwrap()
+            .with_insert_rules(&rules)
+            .unwrap();
+        let err = strict.validate_grammar(&stack, None).unwrap_err();
+        assert!(err.contains("no adjacent host"), "{err}");
+    }
+
+    /// A4: the pool owns the interval of each entry; a seed is clamped into
+    /// it before insertion, and a film outside it is refused.
+    #[test]
+    fn pool_thickness_bounds_clamp_the_seed_and_reject_a_bad_film() {
+        let bounds = ThicknessBounds::new(10.0, 20.0).unwrap();
+        let pool = pool_h().with_thickness_bounds(vec![Some(bounds)]).unwrap();
+        assert_eq!(pool.clamp_seed_thickness(0, 2.0), 10.0);
+        assert_eq!(pool.clamp_seed_thickness(0, 50.0), 20.0);
+        assert_eq!(pool.clamp_seed_thickness(0, 15.0), 15.0);
+
+        let mut film = entry("H", 2.35);
+        film.d_nm = 5.0;
+        let err = pool.validate_thickness(&film).unwrap_err();
+        assert!(err.contains("outside its thickness bounds"), "{err}");
+        film.d_nm = 15.0;
+        pool.validate_thickness(&film).unwrap();
     }
 
     /// D1: a context with a simulator whose solve fails stops the cycle

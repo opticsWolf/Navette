@@ -5,6 +5,266 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.11.0] - native A4 material bounds, gradient interlayers, absolute tolerances, best-design retention
+
+0.11.0 was never published on its own, so this release carries everything
+since 0.10.0. Native A4 material bounds, pins and insertion grammar are
+described in their own section further down, with the A1-A3 staged needle
+work. On top of them, three things land. Gradient interlayers are a new layer type
+between two films. `normalization_mode="absolute"` reads tolerances and
+bands as raw R/T/A, and a warning flags low-level curves whose linear
+normalization tightens their tolerances (PR 1 of the tolerance work; the
+breaking `auto` change is issue #5). The needle pipeline now returns the best
+design it saw instead of its last one (`keep_best`, on by default), can return
+both (`return_both`), and can undo an inflate step that made things worse
+(`inflate_rollback`, off by default). Keep-best changes the returned design
+of runs whose last cycle ended above their best; the search itself is
+unchanged. Bench fingerprint `46dc154d6946ee40` unchanged; the needle pin is
+re-recorded on both platforms.
+
+A gradient interlayer is a new layer type (`LayerType::Interlayer`,
+`layer_type = 3`) that sits between two films and names no material of its
+own. Its gradient runs from the film above it to the film below it, and its
+width is carved out of both of them in proportion to their thickness:
+with neighbours `a` and `b` and interlayer `g`, the stack gets
+`a - g·a/(a+b)`, `g`, `b - g·b/(a+b)`. The three together never exceed
+`a + b`. The stored values stay as written. An interlayer stored thicker
+than its neighbours together is cut down to their sum when the stack is
+built, with a warning, and the neighbours go to zero thickness but stay in
+the stack.
+
+### Added (gradient interlayers)
+
+- `LayerType::Interlayer` (Rust) and `LayerType.INTERLAYER` (Python), with
+  the cut and its inverse in `structure::interlayer`. The cut runs in
+  `Structure::expand` on the final thicknesses: group factors applied and,
+  with errors on, every entry's error drawn first (floored at 0). An
+  interlayer therefore never exceeds its drawn neighbours. Each entry's n/k
+  error is drawn up front as well, and the gradient's ends are the
+  neighbours' emitted spectra: group-scaled and carrying the neighbours'
+  own draws. There is no second draw of their groups, so the end rows
+  match the films they touch. Sequences without an interlayer keep their
+  old draw stream. No error channel varies the gradient profile itself. Chains of interlayers are cut
+  top-down in authored order.
+- Inverted runs and blocks take interlayers. The gradient still runs from
+  the authored upper film to the authored lower one, so the turned stack is
+  the forward one row for row in reverse.
+- Multi-environment requests take interlayers in design and fixed
+  segments, forward or inverted copies. Both neighbours must be films of
+  the interlayer's own segment. Turned copies are re-emitted from the
+  stored values with the primary's sublayer count. Boundary loci on an
+  interlayer's planes refuse insertion.
+- An interlayer's `gradient` is an optional template: kernel, profile mode
+  and sublayer count, with empty endpoint names (default: `FixedSpan`
+  0 → 1, Bruggeman). Naming a material that is not a neighbour is refused.
+- Synthesis: `per_film_flags={"G": {"interlayer": True}}` (or a profile
+  mapping: `ema`, `f_start`/`f_end` or `rate`, `f_min`, `f_max`,
+  `ref_thickness`, `sublayers`) on a film given `None` as its material, in
+  `stack_from_layers`, `run_needle` and the flat `ArrayFilm` path. Config
+  documents take `layer_type: 3` rows.
+- `DesignStack.interlayers()` reports each interlayer's rows, its two
+  neighbour rows and materials, and the current and stored thicknesses.
+
+### Synthesis semantics (interlayers)
+
+- The optimiser moves the physical rows (upper neighbour, interlayer,
+  lower neighbour, each ≥ 0). That set is exactly the stored values with
+  `g ≤ a + b`, so the cut is the bound. The stored values are recovered with
+  `interlayer_stored`, bottom-up for chains.
+- The interlayer and its neighbours are never removed (cleanup, the clamp
+  sweep, `remove_film`). Their floor is 0 under every thin-layer policy.
+- No film or boundary needle is inserted next to an interlayer. A needle
+  may split a neighbour, and the interlayer then binds to the adjacent
+  piece.
+
+### Limits (v1, interlayers)
+
+- The neighbours must be plain coherent films: not graded, no interface,
+  not themselves interlayers.
+- The fit path treats interlayer rows like any other derived rows.
+- The program state schema is not bumped: an older reader refuses
+  `layer_type = 3` loudly.
+- When the neighbours are consumed to zero, the reported stored split
+  between them is even, because the rows no longer carry the ratio.
+
+### Targets: absolute normalization (tolerance semantics, PR 1 of 2)
+
+`linear` normalization (and `auto` when it resolves linear) divides a curve
+by one mean, so its tolerances are fractions of that mean. A low R/T/A
+curve therefore tightens them silently: at `tolerances=0.005`, R = 0.0045
+weighs about 49,000x more than R = 0, and R = 1e-15 about 1e30x. Existing
+results are unchanged; the bit-exactness fingerprints do not move.
+
+- **Added** `normalization_mode="absolute"`: linear with `nf = 1`, so
+  `tolerances` and `band` are raw units of the quantity at every level. It
+  exports as `mode == "linear"`, `norm_factor == 1`, so converters and the
+  fold read it unchanged. Stokes labels, otherwise forced `linear`, keep it.
+- **Added** a `UserWarning` from `TargetCollection.build_weaver()` (via
+  `TargetWeaver.add_spectral_target` / `add_angular_target`) and from
+  `build_merit_spec()` when an R/T/A/RB/TB/AB curve resolves linear with
+  `nf > 20` (mean below 0.05). `phase=True` demands are exempt.
+  `TargetWeaver::resolve_norm` now takes the curve's label and returns a
+  `NormResolution { mode, norm_factor, tightened }`; `register_metadata`
+  returns it; `targets::norm_warnings` lists the compile-path lines.
+- **Changed** an unknown `normalization_mode` is refused at intake
+  (`TargetSet` parsing, both `TargetWeaver` doors). It used to resolve as
+  `auto` without a word.
+- **Docs** `docs/spectralweave-target-kinds.md` and the `SpectralTarget`
+  docstring now state the all-zero exception, the one mean shared by a
+  whole curve, the almost-cancelling signed-curve edge, and that the
+  band-less `r` box is ±tol × mean in raw units.
+
+### Synthesis pipeline: keep-best across cycles and opt-in inflate rollback
+
+- **Changed** `NeedlePipeline::run` now tracks the lowest `mf_end` and its
+  stack (including `CompiledEnvironments` on joint runs) across completed
+  macro-cycles and restores that design before final optimization, clamping,
+  profile refresh, and merit evaluation regardless of how the loop
+  terminated (budget, plateau, oscillation, divergence, max cycles, or
+  `USER_ABORT`). The search trajectory (`phases`) is unchanged.
+- **Added** `PipelineResult.best_cycle` (`Option<usize>`, `best_cycle` key in
+  the Python result dict) reporting the 1-based `macro_cycle` that produced
+  the restored stack, or `None` when no macro-cycle completed.
+- **Added** `PipelineConfig.inflate_rollback: bool = false` (Rust config,
+  Python `PipelineConfig`, and `_smatrix.pyi` stub). When `True`, an inflate
+  step whose post-reoptimization merit exceeds the pre-inflate baseline
+  (`mf_after_cleanup`, or `mf_after_needle` when cleanup is disabled) is
+  discarded, restoring the pre-inflate stack for the next cycle.
+- **Added** `PipelineConfig.keep_best: bool = true` (Rust and Python). It
+  switches keep-best off: `keep_best=False` returns the last cycle's design,
+  as before. The search is identical either way (the swap happens after the
+  loop), so this only changes which design comes back; `best_cycle` is
+  reported in both modes, for comparing the two paths.
+- **Added** `PipelineResult.returned_cycle` (`returned_cycle` in the Python
+  result): the cycle whose design came back. Equal to `best_cycle` when the
+  best design was returned.
+- **Added** `PipelineConfig.return_both: bool = false`. When the run ended
+  above its best `mf_end`, the result also carries the design `keep_best`
+  did not pick as `alternate` (`AlternateDesign` in Rust; a dict with
+  `cycle`, `final_mf`, `final_layer_count`, `final_coating_thickness_nm`,
+  `stack` and optional `clamp_report` in Python), given the same final
+  optimization, clamp sweep and profile refresh. The returned design is
+  polished first and is bit-identical with or without the flag; on joint
+  runs the alternate is polished under its own environment state and the
+  context is restored afterwards. `None` when the best cycle is the last.
+- **Added** `PipelinePhaseResult.inflate_rolled_back` (`inflate_rolled_back`
+  key in each Python phase dict): `true` when rollback discarded that cycle's
+  inflate step, so a discarded inflate is not mistaken for inflate being off.
+- **Changed** results: a run whose last cycle ended above its best `mf_end`
+  now returns the best design, with or without inflate (for example
+  `examples/dual_band_ar.py` stage 1 returns cycle 10 instead of 11). The
+  needle pin is re-recorded: its three cycles diverge and it now returns the
+  cycle-1 design (final merit 29666 instead of 118755); its phases are
+  bit-identical.
+
+### Native A4 material bounds
+
+A4 moves per-material thickness bounds, pin semantics and insertion grammar
+into the engine. `MaterialDef` carries an optional `thickness_bounds`
+interval; the configured stack, its thickness LM and the clamp sweep use it;
+a needle seed is clamped into its entry's interval before insertion; and a
+pinned film (`optimize = false`, `needle = false`) is neither an LM parameter
+nor a needle host. `MaterialPool` exposes the intervals and one native
+`validate_grammar` door for existing stacks. The release also carries A1
+staged needles, A2 `ga-introspect`, A3 `evaluate_many` and the LM x0-floor
+fix from the `dev_ga` line.
+
+The A1-A3 additions are a Rust-facing surface (a `navette-ga` consumer API;
+Python reaches the same work through the pipeline and design-config doors),
+and A2 sits behind the `ga-introspect` cargo feature, off by default: `staged`
+splits the macro-loop into `scan`, `insert`, `polish` and `cleanup` stages,
+`evaluate_many` scores a batch of stacks in order, and the feature adds
+per-target merit parts, the analytic thickness residual Jacobian and the merit
+gradient.
+
+### Added (material bounds)
+
+- `ThicknessBounds` (closed `[min_nm, max_nm]` interval) on
+  `structure`, with validation, clamping and containment.
+- `MaterialDef::thickness_bounds`, carried through
+  `evaluate_library_with_bounds` as `EvaluatedMaterial { label, nk, bounds }`.
+  The existing `evaluate_library` remains as a `(label, nk)` compatibility
+  wrapper.
+- `MaterialPool::thickness_bounds`, `thickness_bounds_for`,
+  `with_thickness_bounds`, `clamp_seed_thickness`, `validate_thickness` and
+  `validate_grammar`; `label_pool_with_bounds` preserves intervals through
+  duplicate-label folding.
+- `DesignStack::material_bounds`, `set_material_bounds`, `bounds_for`,
+  `bounds_for_film`, `validate_film_bounds`, `validate_bounds` and
+  `is_pinned_row`; the stack's intervals are copied through
+  `CompiledEnvironments::expand`.
+- `ThicknessParam::bounds`: row intervals bind the LM directly; a scalable
+  span's total interval is the intersection derived from its frozen row
+  fractions. The LM's `x0` and `ub` use those intervals, and so does its
+  `lb` under the clamp-up policies; the clamp sweep uses them for plain
+  one-row spans and scalable spans.
+- `ArrayMaterial::thickness_bounds` for the evaluated-array design door.
+- Python: `MaterialDefinition(..., thickness_bounds={"min_nm": ..., "max_nm":
+  ...})`, validated at construction, reaches the stack through
+  `pipeline_from_config`.
+- `MaterialPool::inherit_stack_bounds`: an entry without an interval takes
+  the stack's interval for that material. `NeedlePipeline::new` applies it.
+- `run_needle(..., thickness_bounds={label: (min_nm, max_nm)})` on both
+  arms. Labels are film names and pool labels, as for `insert_rules`. A
+  mapping material can also carry `thickness_bounds` itself. An unknown
+  label refuses, and so do two different intervals for one label.
+- `driver::run_design_with_bounds` (`run_design` is now a wrapper with no
+  intervals). The `_smatrix.run_design` binding takes a keyword-only
+  `thickness_bounds`.
+- `LoadedProgram.material_bounds`: the materials section's intervals,
+  filled on both load paths.
+
+### Changed (material bounds)
+
+- A needle seed outside its material interval is clamped to the nearest
+  legal thickness before it is scored and inserted.
+- A pinned film is excluded from the needle scan host set and from
+  `insert_needle_seed`; an inserted stack is checked by the native grammar
+  door before the next solve.
+- `staged::insert` is transactional: the pre-insertion stack is restored if
+  bounds or grammar refuse the result.
+- `DesignStack::insert_needle_seed` still allows a split at a derived
+  interface-slice row (the slice is not a user pin).
+- Under `Remove` (and mid-run under `ClampUpFinal`) a bounded film can
+  still be eliminated, as before material bounds: the LM's lower bound
+  stays 0, and the clamp sweep removes a film below its material minimum.
+  The legal thicknesses are {0} plus `[min_nm, max_nm]`. Under the
+  clamp-up policies the material minimum is the LM's floor.
+
+### Fixed (material bounds)
+
+- `run_needle_cycles` no longer refuses its own insertion when a pool
+  material's minimum is above the configured seed: the macro, rough-site
+  and joint paths all seed at the clamped thickness.
+- A site whose split would leave a host piece below the host's minimum is
+  no longer a needle candidate. The needle loop no longer aborts on it,
+  and every candidate `staged::scan` offers is one `staged::insert`
+  accepts.
+- An unlabelled needle (`H#2`) takes the interval of the material it was
+  cut from (`H`), so the stack's clamp sweep enforces it as the pool does.
+- A Python `NeedlePipeline` over a stack from `pipeline_from_config` with a
+  bounded material no longer aborts on its first needle ("outside its
+  material bounds"). The pool it is handed is plain `LayerSpec`s with no
+  intervals, so the seed went in at the 5 nm default; the pool now takes
+  the stack's intervals.
+- A program document's material `thickness_bounds` now reach a run through
+  `design_from_program`. They were dropped when materials were tabulated
+  for the request, so a needle run from a document ignored them silently.
+  Without bounds, H films in the regression design end at 15-33 nm against
+  a [60, 400] interval.
+- `validate_grammar` reads adjacent films of a needle's own material as
+  one layer and looks for the host beyond them. The clamp sweep can remove
+  a needle from between two pieces of its split host, and the needle loop
+  used to abort on the next insertion with "no adjacent host that accepts
+  it" (the broadband retarder smoke test on Linux CI).
+
+### Breaking (Rust, material bounds)
+
+- `ArrayMaterial` gained a `thickness_bounds` field. Python's
+  `(label, nk)` material list keeps working with `None` bounds.
+- `MaterialPool` gained a private interval vector; `Default`, `From<
+  Vec<LayerSpec>>`, `new` and `Deref` keep their existing shapes.
+
 ## [0.10.0] - the general fit engine
 
 `navette.fit` fits any scalar of a model to measured data: film

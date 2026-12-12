@@ -34,7 +34,9 @@ use navette::smatrix::synthesis::cycle::{
 use navette::smatrix::synthesis::design_config::{build_design, DesignRequest};
 use navette::smatrix::synthesis::evaluator::SmatrixContext;
 use navette::smatrix::synthesis::pipeline::{NeedlePipeline, PipelinePhaseResult, SpectralInputs};
-use navette::smatrix::synthesis::structure::{ClampReport, DesignStack, LayerSpec};
+use navette::smatrix::synthesis::structure::{
+    ClampReport, DesignStack, LayerSpec, ThicknessBounds,
+};
 
 use crate::synthesis_merit::{PyMeritSpec, PySimCurves};
 
@@ -208,6 +210,34 @@ pub(crate) struct PyFilmInput<'a> {
     /// gradient transport; `nk_b` rides the dict, Python-evaluated.
     #[pyo3(default)]
     gradient: Option<PyGradientInput>,
+    /// Absent (or `None`) = not an interlayer. Present: the film is a
+    /// gradient interlayer whose profile is this template (no materials:
+    /// they are its neighbours), and its `nk` is ignored.
+    #[pyo3(default)]
+    interlayer: Option<PyInterlayerInput>,
+}
+
+/// The interlayer film-dict fields: a gradient profile without endpoints.
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+#[derive(Clone)]
+pub(crate) struct PyInterlayerInput {
+    mode: PyGradMode,
+    #[pyo3(default)]
+    sublayers: Option<u32>,
+    ema: PyEma,
+}
+
+/// The interlayer template the core reads (endpoint names left empty).
+fn interlayer_spec(g: PyInterlayerInput) -> navette::structure::GradientSpec {
+    navette::structure::GradientSpec {
+        material_a: String::new(),
+        material_b: String::new(),
+        ema: g.ema.0,
+        mode: g.mode.0,
+        shape: navette::structure::ProfileShape::Linear,
+        sublayers: g.sublayers,
+    }
 }
 
 /// The gradient film-dict fields (A5). `material_a` must name the film
@@ -420,6 +450,7 @@ pub(crate) fn assemble_design(
             optimize: f.optimize,
             needle: f.needle,
             gradient: f.gradient.clone().map(gradient_json),
+            interlayer: f.interlayer.clone().map(interlayer_spec),
         })
         .collect();
     let gm: std::collections::HashMap<String, navette::structure::Group> = groups
@@ -467,12 +498,16 @@ pub(crate) fn assemble_design(
 /// `materials` is the needle pool as (label, nk); `None` takes the layers'
 /// own materials. `insert_rules` ({host label: [needle labels]}), `outer`
 /// and `inner` (allowed edge materials) are the `NeedleRules`, in pool
-/// labels; `seed_edges` (nm) seeds an edge off its list. Returns the
+/// labels; `seed_edges` (nm) seeds an edge off its list.
+/// `thickness_bounds` ({label: (min_nm, max_nm)}) gives a film name or a
+/// pool label its own deposition interval (it replaces the run's clamp for
+/// those films and seeds needles inside it); an unknown label is refused.
+/// Returns the
 /// full report dict including the final
 /// `stack`; assembly warnings (dropped ambient absorption, homogenized
 /// graded film) re-emit as Python warnings.
 #[pyfunction]
-#[pyo3(signature = (ambient_nk, ambient_name, substrate_nk, substrate_name, films, groups, materials, wavelengths, spec, pipeline_config=None, needle_config=None, lm=None, callback=None, insert_rules=None, outer=None, inner=None, seed_edges=None, *, angles_deg=None, angles_rad=None))]
+#[pyo3(signature = (ambient_nk, ambient_name, substrate_nk, substrate_name, films, groups, materials, wavelengths, spec, pipeline_config=None, needle_config=None, lm=None, callback=None, insert_rules=None, outer=None, inner=None, seed_edges=None, *, angles_deg=None, angles_rad=None, thickness_bounds=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_design(
     py: Python<'_>,
@@ -495,8 +530,17 @@ pub(crate) fn run_design(
     seed_edges: Option<f64>,
     angles_deg: Option<PyReadonlyArray1<'_, f64>>,
     angles_rad: Option<PyReadonlyArray1<'_, f64>>,
+    thickness_bounds: Option<std::collections::HashMap<String, (f64, f64)>>,
 ) -> PyResult<Py<PyDict>> {
-    use navette::smatrix::synthesis::driver::{run_design as core_run, ArrayFilm, ArrayMaterial};
+    use navette::smatrix::synthesis::driver::{
+        run_design_with_bounds as core_run, ArrayFilm, ArrayMaterial,
+    };
+    let mut bounds = std::collections::BTreeMap::new();
+    for (label, (lo, hi)) in thickness_bounds.unwrap_or_default() {
+        let b = ThicknessBounds::new(lo, hi)
+            .map_err(|e| PyValueError::new_err(format!("thickness_bounds[{label:?}]: {e}")))?;
+        bounds.insert(std::sync::Arc::<str>::from(label), b);
+    }
     let rules = NeedleRules {
         insert: insert_rules,
         outer,
@@ -530,6 +574,7 @@ pub(crate) fn run_design(
             optimize: f.optimize,
             needle: f.needle,
             gradient: f.gradient.clone().map(gradient_json),
+            interlayer: f.interlayer.clone().map(interlayer_spec),
         })
         .collect();
     let gm: std::collections::HashMap<String, navette::structure::Group> = groups
@@ -538,7 +583,11 @@ pub(crate) fn run_design(
         .collect();
     let pool: Option<Vec<ArrayMaterial>> = materials.map(|ms| {
         ms.into_iter()
-            .map(|(name, nk)| ArrayMaterial { name, nk })
+            .map(|(name, nk)| ArrayMaterial {
+                name,
+                nk,
+                thickness_bounds: None,
+            })
             .collect()
     });
     let (res, stack, warnings) = py
@@ -553,6 +602,7 @@ pub(crate) fn run_design(
                     &af,
                     &gm,
                     pool.as_deref(),
+                    &bounds,
                     &rules,
                     &w,
                     &a,
@@ -679,6 +729,26 @@ fn result_to_dict(
     d.set_item("final_layer_count", res.final_layer_count)?;
     d.set_item("final_coating_thickness_nm", res.final_coating_thickness_nm)?;
     d.set_item("stagnation_detail", res.stagnation_detail.clone())?;
+    d.set_item("best_cycle", res.best_cycle)?;
+    d.set_item("returned_cycle", res.returned_cycle)?;
+    match &res.alternate {
+        None => d.set_item("alternate", py.None())?,
+        Some(alt) => {
+            let a = PyDict::new(py);
+            a.set_item("cycle", alt.cycle)?;
+            a.set_item("final_mf", alt.final_mf)?;
+            a.set_item("final_layer_count", alt.final_layer_count)?;
+            a.set_item("final_coating_thickness_nm", alt.final_coating_thickness_nm)?;
+            if let Some(rep) = &alt.final_clamp_report {
+                a.set_item("clamp_report", clamp_report_dict(py, rep)?)?;
+            }
+            a.set_item(
+                "stack",
+                Py::new(py, PyDesignStack::from_inner(alt.stack.clone()))?,
+            )?;
+            d.set_item("alternate", a)?;
+        }
+    }
     let mut phases = Vec::with_capacity(res.phases.len());
     for p in &res.phases {
         phases.push(phase_dict(py, p)?.unbind());
@@ -828,6 +898,35 @@ impl PyDesignStack {
             .films()
             .iter()
             .map(|l| layer_dict(py, l).map(|d| d.unbind()))
+            .collect()
+    }
+
+    /// The gradient interlayers, one dict each: its name and rows
+    /// (`rows`, `upper_row`, `lower_row`, the neighbours' materials), the
+    /// emitted thicknesses (`width_nm`, `upper_nm`, `lower_nm`: what the
+    /// solver sees) and the stored values they stand for (`stored_nm`,
+    /// `stored_upper_nm`, `stored_lower_nm`: the interlayer and its
+    /// neighbours as a design names them, before the cut).
+    fn interlayers(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> {
+        self.inner
+            .interlayers()
+            .into_iter()
+            .map(|r| {
+                let d = PyDict::new(py);
+                d.set_item("name", r.name)?;
+                d.set_item("rows", r.rows)?;
+                d.set_item("upper_row", r.upper_row)?;
+                d.set_item("lower_row", r.lower_row)?;
+                d.set_item("upper_material", r.upper_material)?;
+                d.set_item("lower_material", r.lower_material)?;
+                d.set_item("width_nm", r.width_nm)?;
+                d.set_item("upper_nm", r.upper_nm)?;
+                d.set_item("lower_nm", r.lower_nm)?;
+                d.set_item("stored_nm", r.stored_nm)?;
+                d.set_item("stored_upper_nm", r.stored_upper_nm)?;
+                d.set_item("stored_lower_nm", r.stored_lower_nm)?;
+                Ok(d.unbind())
+            })
             .collect()
     }
 
@@ -1133,6 +1232,19 @@ impl PyLmConfig {
 #[pyclass(name = "PipelineConfig", from_py_object)]
 /// Loop-control parameters (see `PipelineConfig` in the core; validated on
 /// pipeline construction — `cleanup_min_nm=None` falls back to `clamp_min_nm`).
+///
+/// `inflate_rollback=True` discards an inflate step whose post-reoptimization
+/// merit exceeds the pre-inflate baseline (`mf_after_cleanup` or
+/// `mf_after_needle` when cleanup is off), so the next cycle starts from
+/// the pre-inflate stack.
+///
+/// `keep_best=True` (default) returns the design of the cycle with the
+/// lowest `mf_end`; `keep_best=False` returns the last cycle's design. The
+/// search is the same either way; `best_cycle` is reported in both, and
+/// `returned_cycle` says which cycle's design came back.
+///
+/// `return_both=True` also returns the other design, fully polished, under
+/// the result's `alternate` key (`None` when the best cycle is the last).
 #[derive(Clone)]
 pub struct PyPipelineConfig {
     inner: PipelineConfig,
@@ -1148,7 +1260,8 @@ impl PyPipelineConfig {
                         inflate_reference_wl=550.0, inflate_max_layers=None,
                         stagnation_window=5, stagnation_gradient_tol=1e-4,
                         stagnation_oscillation_ratio=0.75, stagnation_divergence_count=3,
-                        thin_layer_policy="remove"))]
+                        thin_layer_policy="remove", inflate_rollback=false, keep_best=true,
+                        return_both=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         max_film_layers: usize,
@@ -1170,6 +1283,9 @@ impl PyPipelineConfig {
         stagnation_oscillation_ratio: f64,
         stagnation_divergence_count: usize,
         thin_layer_policy: &str,
+        inflate_rollback: bool,
+        keep_best: bool,
+        return_both: bool,
     ) -> PyResult<Self> {
         let policy = navette::smatrix::synthesis::config::ThinLayerPolicy::parse(thin_layer_policy)
             .map_err(PyValueError::new_err)?;
@@ -1190,6 +1306,9 @@ impl PyPipelineConfig {
                 inflate_addon_qwot,
                 inflate_reference_wl,
                 inflate_max_layers,
+                inflate_rollback,
+                keep_best,
+                return_both,
                 stagnation_window,
                 stagnation_gradient_tol,
                 stagnation_oscillation_ratio,
@@ -1200,11 +1319,14 @@ impl PyPipelineConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, policy={:?})",
+            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, rollback={}, keep_best={}, return_both={}, policy={:?})",
             self.inner.max_macro_cycles,
             self.inner.needles_per_cycle,
             self.inner.enable_cleanup,
             self.inner.enable_inflate,
+            self.inner.inflate_rollback,
+            self.inner.keep_best,
+            self.inner.return_both,
             self.inner.thin_layer_policy,
         )
     }
@@ -1435,6 +1557,7 @@ fn phase_dict<'a>(py: Python<'a>, phase: &'a PipelinePhaseResult) -> PyResult<Bo
     d.set_item("mf_after_needle", phase.mf_after_needle)?;
     d.set_item("mf_after_cleanup", phase.mf_after_cleanup)?;
     d.set_item("mf_after_inflate", phase.mf_after_inflate)?;
+    d.set_item("inflate_rolled_back", phase.inflate_rolled_back)?;
     d.set_item("mf_end", phase.mf_end)?;
     d.set_item("layer_count", phase.layer_count)?;
     d.set_item("coating_thickness_nm", phase.coating_thickness_nm)?;
@@ -1623,8 +1746,10 @@ impl PyNeedlePipeline {
     /// Execute the macro-loop. `callback(macro_cycle, phase_dict)` runs
     /// after each cycle; raising inside it aborts as `USER_ABORT`.
     /// Returns a dict: `termination`, `final_mf`, `final_layer_count`,
-    /// `final_coating_thickness_nm`, `stagnation_detail`, `phases`, and the
-    /// final `stack` (`DesignStack`).
+    /// `final_coating_thickness_nm`, `stagnation_detail`, `best_cycle`,
+    /// `returned_cycle`, `alternate` (the other polished design under
+    /// `return_both`, else `None`), `phases`, and the final `stack`
+    /// (`DesignStack`).
     #[pyo3(signature = (callback=None))]
     fn run(&mut self, py: Python<'_>, callback: Option<Py<PyAny>>) -> PyResult<Py<PyDict>> {
         let mut ctx = SmatrixContext {

@@ -36,7 +36,7 @@ use serde::Deserialize;
 use super::cycle::{MaterialPool, new_needle, pool_entry, pool_from_layers};
 use super::design_config::{
     DesignRequest, LayerRow, RowAssembly, build_pool, d_inh_delta, d_layer_type, d_true,
-    eval_library, split_and_build_films,
+    eval_library, library_thickness_bounds, split_and_build_films,
 };
 use super::needle_pass::{ScanSite, span_admissible};
 use super::structure::{DesignStack, EdgeMaterials, LayerSpec, edge_allows, span_index_of_row};
@@ -249,6 +249,9 @@ struct Face {
     rough_type: i32,
     /// The interface slice's thickness as emitted, when the film has one.
     slice: Option<f64>,
+    /// A gradient interlayer's template (endpoint names empty: they are
+    /// its neighbours', resolved where it is emitted). `None` for a film.
+    interlayer: Option<crate::structure::gradient::GradientSpec>,
 }
 
 /// A boundary locus of the shared design: the plane before film `k` of
@@ -424,6 +427,14 @@ impl CompiledEnvironments {
     /// The film's whole thickness, its own slice included when emitted:
     /// what an inverted copy is re-emitted at.
     fn film_total(&self, design: &DesignStack, slot: usize) -> f64 {
+        if self.faces[slot].interlayer.is_some() {
+            // An interlayer's width is all of its rows (it has no slice).
+            let sp = design.spans()[self.routing[slot][0][0]];
+            return design.films()[sp.start..sp.end]
+                .iter()
+                .map(|l| l.d_nm)
+                .sum();
+        }
         let b = self.forward_bulk(design, slot);
         match self.faces[slot].slice {
             Some(s) if self.emits_slice(0, self.routing[slot][0][0], slot) => b + s,
@@ -713,6 +724,7 @@ impl CompiledEnvironments {
                 rough_val: seed.rough_val,
                 rough_type: seed.rough_type,
                 slice: None,
+                interlayer: None,
             },
         );
         self.faces.insert(slot + 2, bottom);
@@ -778,7 +790,7 @@ impl CompiledEnvironments {
 
     /// Every boundary locus of the design, segment by segment, top to
     /// bottom in forward order.
-    pub(crate) fn gaps(&self) -> Vec<Gap> {
+    pub fn gaps(&self) -> Vec<Gap> {
         self.segments()
             .iter()
             .enumerate()
@@ -872,6 +884,16 @@ impl CompiledEnvironments {
         !(pl.inverted && stranded)
     }
 
+    /// True when `gap` is a plane of a gradient interlayer: nothing goes
+    /// between an interlayer and the films it grades between.
+    pub(crate) fn gap_touches_interlayer(&self, gap: Gap) -> bool {
+        let (above, below) = self.gap_neighbours(gap);
+        [above, below]
+            .into_iter()
+            .flatten()
+            .any(|slot| self.faces[slot].interlayer.is_some())
+    }
+
     /// The slot a film inserted at `gap` takes.
     fn gap_slot(&self, gap: Gap) -> usize {
         self.segments()[gap.seg].start + gap.k
@@ -888,6 +910,12 @@ impl CompiledEnvironments {
         gap: Gap,
         film: &LayerSpec,
     ) -> Result<(), String> {
+        if self.gap_touches_interlayer(gap) {
+            return Err(format!(
+                "boundary {gap:?} is a plane of a gradient interlayer; nothing goes \
+                 between an interlayer and its neighbours"
+            ));
+        }
         let places = self.gap_places(0, design.spans(), design.films().len(), gap);
         insert_places(design, &places, film, true)
     }
@@ -902,6 +930,12 @@ impl CompiledEnvironments {
     /// its own index and coherence, no roughness and no slice, so the
     /// plane above it in forward order is smooth wherever the film lands.
     pub fn insert_boundary(&mut self, gap: Gap, film: &LayerSpec) -> Result<usize, String> {
+        if self.gap_touches_interlayer(gap) {
+            return Err(format!(
+                "boundary {gap:?} is a plane of a gradient interlayer; nothing goes \
+                 between an interlayer and its neighbours"
+            ));
+        }
         let slot = self.gap_slot(gap);
         let segment = self.slots[self.segments()[gap.seg].start].segment.clone();
         let all: Vec<Vec<GapPlace>> = (0..self.names.len())
@@ -952,6 +986,7 @@ impl CompiledEnvironments {
                 rough_val: film.rough_val,
                 rough_type: film.rough_type,
                 slice: None,
+                interlayer: None,
             },
         );
         self.renumber_intra();
@@ -1007,6 +1042,12 @@ impl CompiledEnvironments {
                     for (a, b) in (src.start..src.end).zip(dst.start..dst.end) {
                         st.set_thickness(b, design.films()[a].d_nm)?;
                     }
+                } else if self.faces[slot].interlayer.is_some() {
+                    // A forward copy of an inverted interlayer: the same
+                    // rows, met the other way round.
+                    for (a, b) in (src.start..src.end).rev().zip(dst.start..dst.end) {
+                        st.set_thickness(b, design.films()[a].d_nm)?;
+                    }
                 } else {
                     st.set_thickness(dst.bulk_start, self.forward_bulk(design, slot))?;
                 }
@@ -1050,6 +1091,18 @@ impl CompiledEnvironments {
             })?;
             let face = &self.faces[slot];
             let thickness = self.film_total(design, slot);
+            let (layer_type, gradient) = match &face.interlayer {
+                Some(g) => {
+                    // The row count is the primary's, frozen at the compile
+                    // like every copy's: re-deriving it from the current
+                    // width would let the copies drift apart.
+                    let sp = design.spans()[self.routing[slot][0][0]];
+                    let mut g = g.clone();
+                    g.sublayers = Some((sp.end - sp.start) as u32);
+                    (crate::structure::LayerType::Interlayer, Some(g))
+                }
+                None => (crate::structure::LayerType::Film, None),
+            };
             seq.push((
                 Layer {
                     material: k.to_string(),
@@ -1059,11 +1112,23 @@ impl CompiledEnvironments {
                     roughness: face.rough_val,
                     interface: face.slice.is_some(),
                     interface_thickness: face.slice.unwrap_or(0.0),
+                    layer_type,
+                    gradient,
                     ..Layer::default()
                 },
                 true,
             ));
             slots.push(env == 0 && copy == 0);
+        }
+        // The primaries hold the EMITTED rows of every interlayer and its
+        // neighbours; the expander cuts again, so it is fed the stored
+        // values those rows come from (the exact inverse of its cut).
+        if face_has_interlayer(&seq) {
+            let mut t: Vec<f64> = seq.iter().map(|(l, _)| l.thickness).collect();
+            crate::structure::interlayer::uncut_interlayers(&seq, &mut t);
+            for ((l, _), t) in seq.iter_mut().zip(t) {
+                l.thickness = t;
+            }
         }
         let provider = RunProvider(
             run.clone()
@@ -1140,10 +1205,14 @@ impl CompiledEnvironments {
         let mut out = Vec::with_capacity(self.names.len());
         let mut first = design.clone();
         self.fill(0, &mut first, design)?;
+        first.set_material_bounds(design.material_bounds().clone())?;
         out.push(first);
         for e in 1..self.names.len() {
             let mut st = self.stacks[e].clone();
             self.fill(e, &mut st, design)?;
+            // A4: the design's material intervals travel with its
+            // thicknesses; a template clone otherwise predates the map.
+            st.set_material_bounds(design.material_bounds().clone())?;
             out.push(st);
         }
         Ok(out)
@@ -1277,6 +1346,29 @@ fn fixed_name(env: &str, seg: usize, i: usize) -> String {
 /// parameter identity, so two segments defining the same name is not a
 /// shadowing question, it is an ambiguity, and it refuses naming both
 /// segments.
+/// A gradient interlayer (row `i` of a segment whose rows have the layer
+/// types `types`) takes its materials and its width from the films on
+/// either side of it, so both must be films of the same segment: a design
+/// segment is placed in every environment, and only its own films are
+/// beside it everywhere.
+fn interlayer_in_segment(types: &[i32], i: usize) -> Result<(), String> {
+    let film = |j: Option<usize>| j.and_then(|j| types.get(j)) == Some(&1);
+    if film(i.checked_sub(1)) && film(Some(i + 1)) {
+        Ok(())
+    } else {
+        Err(
+            "a gradient interlayer (layer_type 3) needs a film (layer_type 1) of its own \
+             segment on each side - it takes its materials and its width from them"
+                .to_string(),
+        )
+    }
+}
+
+fn face_has_interlayer(seq: &[(Layer, bool)]) -> bool {
+    seq.iter()
+        .any(|(l, _)| l.layer_type == crate::structure::LayerType::Interlayer)
+}
+
 fn compile_slots(design: &BTreeMap<String, DesignSegmentCfg>) -> Result<Vec<DesignSlot>, String> {
     let mut slots: Vec<DesignSlot> = Vec::new();
     let mut owner: HashMap<&str, &str> = HashMap::new();
@@ -1288,7 +1380,11 @@ fn compile_slots(design: &BTreeMap<String, DesignSegmentCfg>) -> Result<Vec<Desi
             ));
         }
         for (i, row) in seg.layers.iter().enumerate() {
-            if row.layer_type != 1 {
+            if row.layer_type == 3 {
+                let types: Vec<i32> = seg.layers.iter().map(|r| r.layer_type).collect();
+                interlayer_in_segment(&types, i)
+                    .map_err(|e| format!("design segment {id:?} layer {i}: {e}"))?;
+            } else if row.layer_type != 1 {
                 return Err(format!(
                     "design segment {id:?} layer {i}: layer_type must be 1 \
                      (film) - half-spaces belong to an environment's fixed \
@@ -1365,10 +1461,16 @@ fn compile_env_rows(
                         env.name
                     ));
                 }
+                let types: Vec<i32> = layers.iter().map(|l| l.layer_type).collect();
                 for (i, layer) in layers.iter().enumerate() {
                     let name = fixed_name(&env.name, s, i);
                     let row = layer.to_row(&format!("{name:?}"))?;
-                    if row.layer_type == 1 {
+                    if row.layer_type == 3 {
+                        interlayer_in_segment(&types, i).map_err(|e| {
+                            format!("environment {:?} segment {s} layer {i}: {e}", env.name)
+                        })?;
+                    }
+                    if row.layer_type == 1 || row.layer_type == 3 {
                         // Films only: a half-space row placed in a fixed
                         // segment never reaches the per-film override.
                         film_idx += 1;
@@ -1409,7 +1511,9 @@ fn compile_env_rows(
                     && let Some(row) = seg_def
                         .layers
                         .iter()
-                        .find(|r| r.inhomogen || r.gradient.is_some())
+                        // An interlayer turns over with its neighbours: it is
+                        // re-emitted between them, not copied.
+                        .find(|r| r.layer_type != 3 && (r.inhomogen || r.gradient.is_some()))
                 {
                     return Err(format!(
                         "environment {:?} segment {s}: design film {:?} is graded - \
@@ -1510,7 +1614,8 @@ pub fn build_environments(
         let faces = stack
             .spans()
             .iter()
-            .map(|sp| {
+            .enumerate()
+            .map(|(sid, sp)| {
                 let bulk: &LayerSpec = &stack.films()[sp.bulk_start];
                 Face {
                     nk: bulk.nk.clone(),
@@ -1518,6 +1623,7 @@ pub fn build_environments(
                     rough_val: bulk.rough_val,
                     rough_type: bulk.rough_type,
                     slice: sp.slice.then(|| stack.films()[sp.start].d_nm),
+                    interlayer: stack.interlayer_template(sid),
                 }
             })
             .collect();
@@ -1594,7 +1700,8 @@ pub fn build_environments(
         } = compile_env_rows(env, &req.design, &slots)?;
         per_env_inverted.push(inverted);
         for (name, row) in &rows {
-            if name != &row.material_code {
+            // An interlayer names no material: it has no spectrum to alias.
+            if name != &row.material_code && row.layer_type != 3 {
                 // Auto-named surrounding: alias its name onto the
                 // library spectrum its material code resolves to.
                 let spectrum = nk_base.get(row.material_code.as_str()).ok_or_else(|| {
@@ -1622,7 +1729,8 @@ pub fn build_environments(
         }
     }
 
-    let pool = build_pool(req.materials.as_deref(), &nk, &groups)?;
+    let material_bounds = library_thickness_bounds(&req.library)?;
+    let pool = build_pool(req.materials.as_deref(), &nk, &groups, &material_bounds)?;
 
     let mut stacks: Vec<DesignStack> = Vec::with_capacity(req.environments.len());
     let mut inverted: Vec<Vec<bool>> = Vec::with_capacity(req.environments.len());
@@ -1677,6 +1785,9 @@ pub fn build_environments(
             &background,
         )
         .map_err(|e| format!("environment {:?}: {e}", env.name))?;
+        // A4: every assembly carries the same library bounds; expansion
+        // later copies this map forward.
+        stack.set_material_bounds(material_bounds.clone())?;
         // W7: a surrounding's auto-name is no material label.
         stack.unlabel_films(&per_env_fixed[e]);
         warnings.extend(warns.into_iter().map(|w| format!("{}: {w}", env.name)));
@@ -1733,6 +1844,7 @@ pub fn build_environments(
                 slice: layer
                     .interface
                     .then(|| (layer.interface_thickness + group.interface_summand).min(total)),
+                interlayer: stacks[0].interlayer_template(per[0][0]),
             }
         })
         .collect();
@@ -1991,6 +2103,7 @@ mod tests {
                 params: [("n".to_string(), Value::from(n))].into_iter().collect(),
                 n_data: None,
                 k_data: None,
+                thickness_bounds: None,
             })
             .collect()
     }
@@ -3054,6 +3167,124 @@ mod tests {
         assert_rows_are(&out[1], &turned_rows([110.0, 80.0, 60.0]), 1e-12);
     }
 
+    /// H over a 40 nm gradient interlayer over L: the interlayer cuts
+    /// 25 nm out of H and 15 nm out of L.
+    fn graded_coat() -> Vec<LayerRow> {
+        let mut g = film("G", 40.0);
+        g.layer_type = 3;
+        g.gradient = Some(crate::structure::gradient::GradientSpec::fixed_span(
+            "", "", 0.0, 1.0,
+        ));
+        vec![film("H", 100.0), g, film("L", 60.0)]
+    }
+
+    /// `back` is `fwd` row for row, last first.
+    fn assert_turned(fwd: &DesignStack, back: &DesignStack, tol: f64) {
+        let (f, b) = (fwd.films(), back.films());
+        assert_eq!(f.len(), b.len(), "row count");
+        let n = f.len();
+        for r in 0..n {
+            let (x, y) = (&f[r], &b[n - 1 - r]);
+            assert!(
+                (x.d_nm - y.d_nm).abs() <= tol,
+                "row {r}: {} vs {} nm",
+                x.d_nm,
+                y.d_nm
+            );
+            for (p, q) in x.nk.iter().zip(y.nk.iter()) {
+                assert!((p - q).norm() <= 1e-12, "row {r}: index {p} vs {q}");
+            }
+        }
+    }
+
+    /// An interlayer in a segment used forward in one environment and
+    /// turned over in another: the turned copy is the forward one last
+    /// row first, before and after a thickness step on the primary.
+    #[test]
+    fn an_interlayer_turns_over_with_its_segment() {
+        let r = req(
+            vec![("coat", graded_coat())],
+            vec![
+                EnvironmentCfg {
+                    name: "front".to_string(),
+                    stack: vec![design_seg("coat")],
+                },
+                EnvironmentCfg {
+                    name: "back".to_string(),
+                    stack: vec![inverted_seg("coat")],
+                },
+            ],
+        );
+        let (envs, _, _) = build_environments(&r, &WL).unwrap();
+        let st = envs.stacks();
+        assert!(st[0].films().len() > 3, "the interlayer is graded");
+        let total: f64 = st[0].films().iter().map(|f| f.d_nm).sum();
+        assert!((total - 160.0).abs() < 1e-9, "{total}");
+        assert_eq!(st[0].films()[0].d_nm, 75.0);
+        assert_turned(&st[0], &st[1], 1e-12);
+        assert_eq!(st[0].interlayers().len(), 1);
+
+        let mut design = st[0].clone();
+        let h_bulk = design.spans()[0].bulk_start;
+        design.set_thickness(h_bulk, 85.0).unwrap();
+        let out = envs.expand(&design).unwrap();
+        assert_turned(&out[0], &out[1], 1e-9);
+        let total: f64 = out[1].films().iter().map(|f| f.d_nm).sum();
+        assert!((total - 170.0).abs() < 1e-9, "{total}");
+        assert!((out[1].films().last().unwrap().d_nm - 85.0).abs() < 1e-9);
+
+        // Nothing goes between the interlayer and its films.
+        let touches: Vec<bool> = (0..=3)
+            .map(|k| envs.gap_touches_interlayer(Gap { seg: 0, k }))
+            .collect();
+        assert_eq!(touches, [false, true, true, false]);
+        let mut envs = envs;
+        let film_m = LayerSpec::constant("M", 1.8, 0.0, 10.0, WL.len());
+        let e = envs
+            .insert_boundary(Gap { seg: 0, k: 1 }, &film_m)
+            .unwrap_err();
+        assert!(e.contains("interlayer"), "{e}");
+    }
+
+    /// An interlayer takes its films from its own segment: one at a
+    /// segment edge is refused even when the next segment has a film
+    /// there; one inside a fixed segment builds.
+    #[test]
+    fn an_interlayer_grades_within_its_segment() {
+        let env = |stack| {
+            vec![EnvironmentCfg {
+                name: "e".to_string(),
+                stack,
+            }]
+        };
+        let mut edge = graded_coat();
+        edge.remove(0);
+        let r = req(
+            vec![("coat", edge)],
+            env(vec![
+                fixed_seg(vec![fixed("H", 100.0, 1)]),
+                design_seg("coat"),
+            ]),
+        );
+        let err = build_environments(&r, &WL).unwrap_err();
+        assert!(err.contains("interlayer"), "{err}");
+
+        let mut g = fixed("G", 40.0, 3);
+        g.gradient = Some(crate::structure::gradient::GradientSpec::fixed_span(
+            "", "", 0.0, 1.0,
+        ));
+        let r = req(
+            vec![("coat", vec![film("M", 50.0)])],
+            env(vec![
+                fixed_seg(vec![fixed("H", 100.0, 1), g, fixed("L", 60.0, 1)]),
+                design_seg("coat"),
+            ]),
+        );
+        let (envs, _, _) = build_environments(&r, &WL).unwrap();
+        let total: f64 = envs.stacks()[0].films().iter().map(|f| f.d_nm).sum();
+        assert!((total - 210.0).abs() < 1e-9, "{total}");
+    }
+
     /// Lossless and between equal media, a stack reflects the same from
     /// either side: the coat turned over, behind the same glass both ways,
     /// has the forward coat's merit.
@@ -3318,8 +3549,18 @@ mod tests {
                 .enumerate()
                 .map(|(e, st)| envs.gap_places(e, st.spans(), st.films().len(), gap))
                 .collect();
-            (0..pool.len())
+            let internal: Vec<usize> = (0..pool.len())
                 .filter(|&m| pool.gap_accepts(&envs, &stacks, gap, &places, m).unwrap())
+                .collect();
+            let public: Vec<usize> = (0..pool.len())
+                .filter(|&m| pool.gap_accepts_needle(&envs, &stacks, gap, m).unwrap())
+                .collect();
+            assert_eq!(
+                public, internal,
+                "public gap door must match the joint rule"
+            );
+            public
+                .into_iter()
                 .map(|m| pool[m].material.to_string())
                 .collect()
         };

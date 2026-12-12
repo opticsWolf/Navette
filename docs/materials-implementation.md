@@ -1,5 +1,16 @@
 # Navette materials — Rust port (implementation status)
 
+> **Historical note on the layout and tooling below.** This page records the
+> port as it was first cut. The kernels and their parity results are still the
+> ones in the tree, but the paths and scripts have moved: the crates are now
+> `rust/navette` (engine) and `rust/navette-py` (the single aggregator binding
+> `navette._navette`), the Python package is `src/navette/`, and
+> `tools/gen_golden.py` / `tools/make_wrappers.py` no longer exist. The
+> per-model Python classes are gone too: a material is now a
+> `navette.materials.MaterialSpec` (`model` + `params`) evaluated by
+> `navette.materials.evaluate`. See the README for the current layout and
+> build commands.
+
 This is the working implementation of the architecture in
 `docs/materials-architecture.md` (`LOOM_RUST_ARCHITECTURE.md` in earlier
 drafts). The optical-dispersion numerics of `navette`

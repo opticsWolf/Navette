@@ -7,10 +7,32 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use navette::spectralweave::opticalweaver::{wl_bits_eq, OpticalKey, SpectralData};
-use navette::spectralweave::targetweaver::{ResolvedNormMode, TargetKind, TargetWeaver};
+use navette::spectralweave::targetweaver::{
+    check_norm_mode, NormResolution, ResolvedNormMode, TargetKind, TargetWeaver,
+};
 
 use super::spectralweave_optical::PyOpticalWeaver;
 use super::structure::WarnOnce;
+
+/// Raise the `UserWarning` for a curve whose linear normalization tightened
+/// a bounded intensity's tolerances (see `NormResolution::warning`).
+fn warn_tightened(
+    py: Python<'_>,
+    res: &NormResolution,
+    what: &str,
+    spectral: &str,
+) -> PyResult<()> {
+    if let Some(msg) = res.warning(what, spectral) {
+        let user_warning = py.get_type::<pyo3::exceptions::PyUserWarning>();
+        PyErr::warn(
+            py,
+            &user_warning,
+            std::ffi::CString::new(msg)?.as_c_str(),
+            1,
+        )?;
+    }
+    Ok(())
+}
 
 // ---------------------------------------------------------------------------
 // Python bindings
@@ -65,6 +87,8 @@ impl PyTargetWeaver {
         let k = TargetKind::from_str(&kind).ok_or_else(|| {
             PyValueError::new_err("Invalid kind (use 'e', 'a', 'b', 'r', or 'c')")
         })?;
+        check_norm_mode(&norm_mode).map_err(PyValueError::new_err)?;
+        let label = spectral.clone();
         if !weight.is_finite() || weight < 0.0 {
             return Err(PyValueError::new_err(format!(
                 "weight must be finite and >= 0 (got {weight})"
@@ -99,7 +123,7 @@ impl PyTargetWeaver {
             None => (0usize, 0usize),
         };
 
-        py.detach(move || -> PyResult<()> {
+        let res = py.detach(move || -> PyResult<NormResolution> {
             let wl_data = unsafe { std::slice::from_raw_parts(wl_ptr as *const f64, wl_len) };
             let val_data = unsafe { std::slice::from_raw_parts(val_ptr as *const f64, val_len) };
             let tol_data = unsafe { std::slice::from_raw_parts(tol_ptr as *const f64, tol_len) };
@@ -120,12 +144,12 @@ impl PyTargetWeaver {
             self.inner.inner.inner.map_frame_to_key(&key, &frame);
 
             let count_norm = normalize_count.then_some(val_len as f64);
-            self.inner.register_metadata(
+            Ok(self.inner.register_metadata(
                 frame.uid, key, val_data, tol_data, k, &norm_mode, band_data, weight, count_norm,
                 integral,
-            );
-            Ok(())
-        })
+            ))
+        })?;
+        warn_tightened(py, &res, "add_spectral_target", &label)
     }
 
     /// Export every ingested entry for converters (insertion order): one dict
@@ -228,7 +252,10 @@ impl PyTargetWeaver {
         // Resolve normalization ONCE over the full angular curve and share
         // it across points (per-point resolution would weight each angle by
         // its own magnitude, unlike spectral targets).
-        let (shared_mode, shared_nf) = TargetWeaver::resolve_norm(vals, &norm_mode);
+        check_norm_mode(&norm_mode).map_err(PyValueError::new_err)?;
+        let shared = TargetWeaver::resolve_norm(vals, &norm_mode, &spectral);
+        warn_tightened(py, &shared, "add_angular_target", &spectral)?;
+        let (shared_mode, shared_nf) = (shared.mode, shared.norm_factor);
         let a_len = angs.len();
         let v_ptr = vals.as_ptr() as usize;
         let v_len = vals.len();

@@ -30,6 +30,10 @@ opt-argmin = ["dep:argmin", "dep:argmin-math", "dep:nalgebra"]
 # Basin's Vec backend needs no optional linear-algebra features. Basin is
 # MIT/Apache-2.0 dual-licensed, compatible with LGPL-3.0-or-later.
 opt-basin = ["dep:basin"]
+# A2 introspection: cheap accessors into the already-built merit/LM problem
+# (per-target merit parts and the thickness residual Jacobian). Off by default
+# so the normal engine surface stays lean.
+ga-introspect = []
 
 [dependencies]
 rayon = { workspace = true }
@@ -69,7 +73,7 @@ argmin-math = { version = "0.5", default-features = false, features = [
 [dev-dependencies]
 # .npy reading for golden-parity tests. default-features=false avoids the
 # npz/flate2 stack so the dev build stays clean on older toolchains.
-ndarray-npy = { version = "0.8", default-features = false }
+ndarray-npy = { version = "0.9", default-features = false }
 approx = "0.5"
 # The allocator the Python extension ships with (navette-py), so timings
 # taken in this crate's tests match the extension's.

@@ -233,6 +233,11 @@ class LayerType(IntEnum):
     AMBIENT = 0
     FILM = 1
     SUBSTRATE = 2
+    #: A gradient interlayer between two plain films. It names no material:
+    #: its gradient runs from the film above to the film below, and at
+    #: expansion it takes its width from both in proportion to their
+    #: thicknesses, never more than the two hold together.
+    INTERLAYER = 3
 
 class BlockKind(IntEnum):
     """Composition role of an architect block (declared, never inferred).

@@ -41,7 +41,7 @@ print(report.summary())
 | `Parameter` | One scalar (`addr`) or a selector (`select`). Optional keys are `value`, `lb`, `ub`, `scale`, `log`, `fixed`, `tags` and `prior=(p0, sigma)`. |
 | `Tie` | A follower that moves with its driver: `target = factor * driver + offset`. A follower is never a parameter itself. |
 | `sets` | Named unions of selectors, the units a strategy orders. |
-| `lsq` | Solver settings: `backend` (`"lm"`, `"trf"`), `max_iterations`, `max_evals`, `ftol`, `xtol`, `gtol`, `jacobian` (`"analytic"`, the default, or `"fd"`; see below). |
+| `lsq` | Solver settings: `backend` (`"builtin"`, the default, or `"trf"`; `navette._smatrix.available_lsq_backends()` lists what the build carries, and the optional cargo features add `minpack_lm`, `argmin_*`, `basin_*`), `max_iterations`, `max_evals`, `ftol`, `xtol`, `gtol`, `jacobian` (`"analytic"`, the default, or `"fd"`; see below). |
 
 Channels are the synthesis channel names:
 

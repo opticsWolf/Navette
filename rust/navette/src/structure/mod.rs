@@ -12,6 +12,7 @@ pub mod enums;
 pub mod expansion;
 pub mod gradient;
 pub mod group;
+pub mod interlayer;
 pub mod layer;
 pub mod providers;
 pub mod specs;

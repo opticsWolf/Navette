@@ -16,9 +16,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::cycle::{
-    InsertRules, MaterialPool, NeedleRules, label_pool, pool_entry, pool_from_layers,
+    InsertRules, MaterialPool, NeedleRules, label_pool_with_bounds, pool_entry, pool_from_layers,
 };
-use super::structure::{DesignStack, LayerSpec};
+use super::structure::{DesignStack, LayerSpec, ThicknessBounds};
 use crate::structure::{
     ErrorParams, ErrorType, Group, Layer, LayerType, MaterialSpec, RoughnessType,
 };
@@ -69,6 +69,10 @@ pub struct MaterialDef {
     pub n_data: Option<TabData>,
     #[serde(default)]
     pub k_data: Option<TabData>,
+    /// A4: the material's closed thickness interval. Absent keeps the
+    /// historical global clamp fallback.
+    #[serde(default)]
+    pub thickness_bounds: Option<ThicknessBounds>,
 }
 
 /// One stack row: film (`layer_type` 1), ambient (0), substrate (2).
@@ -606,6 +610,26 @@ fn fixed_spec(name: &str, nk: Vec<Complex64>) -> LayerSpec {
     }
 }
 
+/// A4: the library's label -> interval map, validated. A material is
+/// keyed by its code, or by its name when it has no code.
+pub(crate) fn library_thickness_bounds(
+    library: &[MaterialDef],
+) -> Result<BTreeMap<Arc<str>, ThicknessBounds>, String> {
+    let mut bounds = BTreeMap::new();
+    for def in library {
+        let label = def.code.as_deref().unwrap_or(&def.name);
+        if label.is_empty() {
+            return Err("material library: a material has an empty code and name".to_string());
+        }
+        if let Some(b) = def.thickness_bounds {
+            b.validate()
+                .map_err(|e| format!("material {label:?}: {e}"))?;
+            bounds.insert(Arc::from(label), b);
+        }
+    }
+    Ok(bounds)
+}
+
 /// Build the needle material pool from `materials` (library codes), each
 /// entry labelled by its code; a repeated code is one entry. `None` (no
 /// list given) answers `None`: the caller takes the default pool of its
@@ -621,6 +645,7 @@ pub(crate) fn build_pool(
     materials: Option<&[String]>,
     nk: &HashMap<Arc<str>, Vec<Complex64>>,
     groups: &HashMap<String, Group>,
+    bounds: &BTreeMap<Arc<str>, ThicknessBounds>,
 ) -> Result<Option<MaterialPool>, String> {
     let Some(codes) = materials else {
         return Ok(None);
@@ -638,9 +663,12 @@ pub(crate) fn build_pool(
                 *z = Complex64::new(z.re * g.n_factor, z.im * g.k_factor);
             }
         }
-        entries.push(pool_entry(code, Arc::from(spectrum)));
+        entries.push((
+            pool_entry(code, Arc::from(spectrum)),
+            bounds.get(code.as_str()).copied(),
+        ));
     }
-    label_pool(entries).map(Some)
+    label_pool_with_bounds(entries).map(Some)
 }
 
 /// Everything [`split_and_build_films`] needs besides the rows themselves.
@@ -710,8 +738,8 @@ pub(crate) fn split_and_build_films(
         match row.layer_type {
             0 => ambient_rows.push(*row),
             2 => substrate_rows.push(*row),
-            1 => film_rows.push((name, *row)),
-            t => return Err(format!("layer_type must be 0, 1 or 2 (got {t})")),
+            1 | 3 => film_rows.push((name, *row)),
+            t => return Err(format!("layer_type must be 0, 1, 2 or 3 (got {t})")),
         }
     }
     if ambient_rows.len() > 1 {
@@ -741,9 +769,18 @@ pub(crate) fn split_and_build_films(
                 "duplicate film material code {name:?} (film names key the nk table)"
             ));
         }
-        resolve(name)?; // fail fast with the code in the message
+        // An interlayer (layer_type 3) names no material: its code is its
+        // name, and its gradient runs between the films around it.
+        let interlayer = row.layer_type == 3;
+        if !interlayer {
+            resolve(name)?; // fail fast with the code in the message
+        }
         let mut layer = Layer::film(row.thickness_nm, name);
-        layer.layer_type = LayerType::Film;
+        layer.layer_type = if interlayer {
+            LayerType::Interlayer
+        } else {
+            LayerType::Film
+        };
         apply_flag_map(&mut layer, ctx.film_flags)?;
         apply_row(&mut layer, row)?;
         if let Some(over) = ctx.per_film_flags.get(&row.material_code) {
@@ -782,7 +819,7 @@ pub(crate) fn split_and_build_films(
         // surface the ArrayFilm driver runs at assemble_stack) - the
         // expand-time checks still fire, but a bad kernel parameter is
         // easier to act on before a stack exists.
-        if row.gradient.is_some() {
+        if row.gradient.is_some() || interlayer {
             let issues = layer.property_issues(&format!("film {:?}", row.material_code));
             crate::structure::validation::ValidationIssue::gate(&issues, ctx.gate_label)?;
         }
@@ -804,6 +841,69 @@ pub(crate) fn eval_library(
     Ok(nk_table)
 }
 
+/// Evaluate one material-library entry on the simulation grid.
+///
+/// Public counterpart of the internal library evaluator, for consumers that
+/// own their own material pool (for example a GA decoder that needs the
+/// complex index on the same wavelength grid as the design stack). The
+/// returned `nk` values are in the same order as `wavelengths`.
+pub fn evaluate_material(def: &MaterialDef, wavelengths: &[f64]) -> Result<Vec<Complex64>, String> {
+    def.validate()?;
+    eval_material(def, wavelengths)
+}
+
+/// One evaluated material entry, preserving its label and A4 bounds.
+#[derive(Clone, Debug)]
+pub struct EvaluatedMaterial {
+    pub label: String,
+    pub nk: Vec<Complex64>,
+    pub bounds: Option<ThicknessBounds>,
+}
+
+/// Evaluate an ordered material library, keeping each entry's A4 bounds.
+///
+/// The returned order is the request order. A caller can therefore build a
+/// decoder pool, a material-bound table and a matching stack template from
+/// one evaluation without re-deriving labels.
+pub fn evaluate_library_with_bounds(
+    library: &[MaterialDef],
+    wavelengths: &[f64],
+) -> Result<Vec<EvaluatedMaterial>, String> {
+    let mut evaluated = Vec::with_capacity(library.len());
+    let mut seen = std::collections::HashSet::new();
+    for def in library {
+        let label = def.code.as_deref().unwrap_or(&def.name).to_string();
+        if label.is_empty() {
+            return Err("material library: a material has an empty code and name".to_string());
+        }
+        if !seen.insert(label.clone()) {
+            return Err(format!(
+                "material library: duplicate material label {label:?}"
+            ));
+        }
+        evaluated.push(EvaluatedMaterial {
+            label,
+            nk: evaluate_material(def, wavelengths)?,
+            bounds: def.thickness_bounds,
+        });
+    }
+    Ok(evaluated)
+}
+
+/// Evaluate an ordered material library, keyed by code (else name).
+///
+/// Compatibility wrapper around [`evaluate_library_with_bounds`]; consumers
+/// that need A4 bounds use that function instead.
+pub fn evaluate_library(
+    library: &[MaterialDef],
+    wavelengths: &[f64],
+) -> Result<Vec<(String, Vec<Complex64>)>, String> {
+    Ok(evaluate_library_with_bounds(library, wavelengths)?
+        .into_iter()
+        .map(|m| (m.label, m.nk))
+        .collect())
+}
+
 /// Assemble a design: evaluate the library, build films + groups, expand
 /// once via [`DesignStack::from_design`]. Returns `(stack, needle pool,
 /// warnings)` — warnings (homogenized graded films) are for the caller
@@ -812,8 +912,9 @@ pub fn build_design(
     req: &DesignRequest,
     wavelengths: &[f64],
 ) -> Result<(DesignStack, MaterialPool, Vec<String>), String> {
-    // Library → nk on the grid, keyed by code (else name).
+    // Library → nk on the grid, keyed by code (else name), plus A4 bounds.
     let nk_table = eval_library(&req.library, wavelengths)?;
+    let material_bounds = library_thickness_bounds(&req.library)?;
     // Split + build through the shared assembler. The flat door names
     // every film by its material code - which is what has keyed the nk
     // table since F1.5 - so `named` is the identity mapping here and
@@ -850,7 +951,12 @@ pub fn build_design(
         groups.insert(row.name.clone(), build_group(row)?);
     }
 
-    let pool = build_pool(req.materials.as_deref(), &nk_table, &groups)?;
+    let pool = build_pool(
+        req.materials.as_deref(),
+        &nk_table,
+        &groups,
+        &material_bounds,
+    )?;
 
     // Background is implied, not declared (mirrors the Python driver).
     // A4: a gradient carrier is a profiled film for this rule too.
@@ -869,11 +975,14 @@ pub fn build_design(
         wavelengths,
         &background,
     )?;
+    stack.set_material_bounds(material_bounds)?;
     let pool = match pool {
         Some(p) => p,
         None => pool_from_layers(&stack, |_| true)?,
     };
-    let pool = req.needle_rules().apply(&mut stack, pool)?;
+    let rules = req.needle_rules();
+    let pool = rules.apply(&mut stack, pool)?;
+    pool.validate_grammar(&stack, Some(&rules))?;
     Ok((stack, pool, warnings))
 }
 
@@ -1029,6 +1138,7 @@ mod tests {
                 params: [("n".to_string(), Value::from(1.45))].into_iter().collect(),
                 n_data: None,
                 k_data: None,
+                thickness_bounds: None,
             },
             MaterialDef {
                 name: "H".to_string(),
@@ -1037,8 +1147,32 @@ mod tests {
                 params: [("n".to_string(), Value::from(2.1))].into_iter().collect(),
                 n_data: None,
                 k_data: None,
+                thickness_bounds: None,
             },
         ]
+    }
+
+    #[test]
+    fn public_material_eval_preserves_library_order_and_labels() {
+        let evaluated = evaluate_library(&lib(), &[500.0, 600.0]).unwrap();
+        assert_eq!(evaluated.len(), 2);
+        assert_eq!(evaluated[0].0, "L");
+        assert_eq!(evaluated[1].0, "H");
+        assert_eq!(evaluated[0].1.len(), 2);
+        assert_eq!(evaluated[0].1[0].re, 1.45);
+        assert_eq!(evaluated[1].1[1].re, 2.1);
+
+        let one = evaluate_material(&lib()[1], &[550.0]).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].re, 2.1);
+    }
+
+    #[test]
+    fn public_material_eval_refuses_duplicate_labels() {
+        let mut library = lib();
+        library[1].code = Some("L".to_string());
+        let err = evaluate_library(&library, &[550.0]).unwrap_err();
+        assert!(err.contains("duplicate material label"), "{err}");
     }
 
     fn film(code: &str, d: f64) -> LayerRow {
@@ -1081,6 +1215,30 @@ mod tests {
         }
     }
 
+    /// A4: library bounds survive evaluation, reach the stack and the
+    /// needle pool, and a film outside them is refused at construction.
+    #[test]
+    fn material_bounds_reach_the_stack_and_are_enforced_at_construction() {
+        let wl = vec![500.0, 600.0];
+        let mut r = req(vec![film("L", 60.0), film("H", 60.0)]);
+        r.library[0].thickness_bounds = Some(ThicknessBounds::new(20.0, 80.0).unwrap());
+        r.library[1].thickness_bounds = Some(ThicknessBounds::new(10.0, 70.0).unwrap());
+        r.materials = Some(vec!["L".into(), "H".into()]);
+
+        let evaluated = evaluate_library_with_bounds(&r.library, &wl).unwrap();
+        assert_eq!(evaluated[0].bounds.unwrap().max_nm, 80.0);
+
+        let (stack, pool, _) = build_design(&r, &wl).unwrap();
+        assert_eq!(stack.bounds_for_film(0).unwrap().max_nm, 80.0);
+        assert_eq!(pool.thickness_bounds_for(0).unwrap().min_nm, 20.0);
+        assert_eq!(pool.clamp_seed_thickness(1, 1.0), 10.0);
+
+        let mut bad = req(vec![film("L", 5.0)]);
+        bad.library[0].thickness_bounds = Some(ThicknessBounds::new(20.0, 80.0).unwrap());
+        let err = build_design(&bad, &wl).unwrap_err();
+        assert!(err.contains("outside its"), "{err}");
+    }
+
     #[test]
     fn builds_flat_stack_standalone() {
         let wl = vec![500.0, 600.0];
@@ -1115,7 +1273,7 @@ mod tests {
     #[test]
     fn given_and_default_pools_agree_under_groups() {
         let wl = vec![500.0, 600.0];
-        let mut r = req(vec![film("L", 100.0), film("H", 60.0)]);
+        let mut r = req(vec![film("L", 60.0), film("H", 60.0)]);
         r.structure.groups =
             vec![serde_json::from_str(r#"{"name": "H", "n_factor": 1.1}"#).unwrap()];
         let (stack, default, _) = build_design(&r, &wl).unwrap();
@@ -1319,5 +1477,41 @@ mod tests {
             .insert("gradient".to_string(), grad);
         let err = serde_json::from_value::<LayerRow>(v).unwrap_err();
         assert!(err.to_string().contains("unknown field"), "got: {err}");
+    }
+
+    /// A layer_type 3 row is an interlayer: it names no library
+    /// material, takes a gradient template without endpoint names, is
+    /// cut down at construction, and stays out of the default pool.
+    #[test]
+    fn an_interlayer_row_builds_between_its_neighbours() {
+        use crate::structure::gradient::GradientSpec;
+        let wl = vec![500.0, 600.0];
+        let mut g = film("G", 300.0);
+        g.layer_type = 3;
+        g.gradient = Some(GradientSpec::fixed_span("", "", 0.0, 1.0));
+        let r = req(vec![film("L", 60.0), g, film("H", 40.0)]);
+        let (stack, pool, warnings) = build_design(&r, &wl).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("cut down"), "{}", warnings[0]);
+        let total: f64 = stack.films().iter().map(|f| f.d_nm).sum();
+        assert!((total - 100.0).abs() < 1e-9);
+        let rep = stack.interlayers();
+        assert_eq!(rep.len(), 1);
+        assert_eq!(rep[0].upper_material, "L");
+        assert_eq!(rep[0].lower_material, "H");
+        let labels: Vec<&str> = pool.iter().map(|m| m.material.as_ref()).collect();
+        assert_eq!(labels, ["L", "H"]);
+
+        // Without neighbours on both sides it is refused.
+        let mut edge = film("G", 10.0);
+        edge.layer_type = 3;
+        let err = build_design(&req(vec![edge, film("H", 40.0)]), &wl).unwrap_err();
+        assert!(err.contains("interlayer"), "{err}");
+
+        // A plain gradient row still needs its endpoint names.
+        let mut plain = film("L", 50.0);
+        plain.gradient = Some(GradientSpec::fixed_span("", "", 0.0, 1.0));
+        let err = build_design(&req(vec![plain]), &wl).unwrap_err();
+        assert!(err.contains("interlayer"), "{err}");
     }
 }
