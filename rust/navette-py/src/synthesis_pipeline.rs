@@ -730,6 +730,25 @@ fn result_to_dict(
     d.set_item("final_coating_thickness_nm", res.final_coating_thickness_nm)?;
     d.set_item("stagnation_detail", res.stagnation_detail.clone())?;
     d.set_item("best_cycle", res.best_cycle)?;
+    d.set_item("returned_cycle", res.returned_cycle)?;
+    match &res.alternate {
+        None => d.set_item("alternate", py.None())?,
+        Some(alt) => {
+            let a = PyDict::new(py);
+            a.set_item("cycle", alt.cycle)?;
+            a.set_item("final_mf", alt.final_mf)?;
+            a.set_item("final_layer_count", alt.final_layer_count)?;
+            a.set_item("final_coating_thickness_nm", alt.final_coating_thickness_nm)?;
+            if let Some(rep) = &alt.final_clamp_report {
+                a.set_item("clamp_report", clamp_report_dict(py, rep)?)?;
+            }
+            a.set_item(
+                "stack",
+                Py::new(py, PyDesignStack::from_inner(alt.stack.clone()))?,
+            )?;
+            d.set_item("alternate", a)?;
+        }
+    }
     let mut phases = Vec::with_capacity(res.phases.len());
     for p in &res.phases {
         phases.push(phase_dict(py, p)?.unbind());
@@ -1221,7 +1240,11 @@ impl PyLmConfig {
 ///
 /// `keep_best=True` (default) returns the design of the cycle with the
 /// lowest `mf_end`; `keep_best=False` returns the last cycle's design. The
-/// search is the same either way; `best_cycle` is reported in both.
+/// search is the same either way; `best_cycle` is reported in both, and
+/// `returned_cycle` says which cycle's design came back.
+///
+/// `return_both=True` also returns the other design, fully polished, under
+/// the result's `alternate` key (`None` when the best cycle is the last).
 #[derive(Clone)]
 pub struct PyPipelineConfig {
     inner: PipelineConfig,
@@ -1237,7 +1260,8 @@ impl PyPipelineConfig {
                         inflate_reference_wl=550.0, inflate_max_layers=None,
                         stagnation_window=5, stagnation_gradient_tol=1e-4,
                         stagnation_oscillation_ratio=0.75, stagnation_divergence_count=3,
-                        thin_layer_policy="remove", inflate_rollback=false, keep_best=true))]
+                        thin_layer_policy="remove", inflate_rollback=false, keep_best=true,
+                        return_both=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         max_film_layers: usize,
@@ -1261,6 +1285,7 @@ impl PyPipelineConfig {
         thin_layer_policy: &str,
         inflate_rollback: bool,
         keep_best: bool,
+        return_both: bool,
     ) -> PyResult<Self> {
         let policy = navette::smatrix::synthesis::config::ThinLayerPolicy::parse(thin_layer_policy)
             .map_err(PyValueError::new_err)?;
@@ -1283,6 +1308,7 @@ impl PyPipelineConfig {
                 inflate_max_layers,
                 inflate_rollback,
                 keep_best,
+                return_both,
                 stagnation_window,
                 stagnation_gradient_tol,
                 stagnation_oscillation_ratio,
@@ -1293,13 +1319,14 @@ impl PyPipelineConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, rollback={}, keep_best={}, policy={:?})",
+            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, rollback={}, keep_best={}, return_both={}, policy={:?})",
             self.inner.max_macro_cycles,
             self.inner.needles_per_cycle,
             self.inner.enable_cleanup,
             self.inner.enable_inflate,
             self.inner.inflate_rollback,
             self.inner.keep_best,
+            self.inner.return_both,
             self.inner.thin_layer_policy,
         )
     }

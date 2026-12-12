@@ -150,6 +150,12 @@ pub struct PipelineConfig {
     /// optimization. `false` returns the last cycle's design (the behaviour
     /// before issue #6).
     pub keep_best: bool,
+    /// When `true`, a run that ended above its best `mf_end` also returns
+    /// the design `keep_best` did not pick (the last cycle's under
+    /// `keep_best`, the best cycle's otherwise), given the same final
+    /// optimization, clamp and profile refresh. Costs one extra final
+    /// optimization, and only in such runs. Default `false`.
+    pub return_both: bool,
 
     // -- stagnation --
     pub stagnation_window: usize,
@@ -178,6 +184,7 @@ impl Default for PipelineConfig {
             inflate_max_layers: None,
             inflate_rollback: false,
             keep_best: true,
+            return_both: false,
             stagnation_window: 5,
             stagnation_gradient_tol: 1e-4,
             stagnation_oscillation_ratio: 0.75,
@@ -237,6 +244,7 @@ mod tests {
         assert!(c.enable_cleanup && !c.enable_inflate);
         assert!(!c.inflate_rollback);
         assert!(c.keep_best);
+        assert!(!c.return_both);
         assert!((c.inflate_addon_qwot - 2.0).abs() < 1e-12);
         assert!((c.inflate_reference_wl - 550.0).abs() < 1e-12);
         assert_eq!(c.stagnation_window, 5);

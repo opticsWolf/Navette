@@ -1043,8 +1043,10 @@ def run_needle(layers: Optional[Sequence[Tuple[Any, float]]] = None,
     when ``materials`` names it.
 
     Returns the native result dict (``termination``, ``final_mf``,
-    ``best_cycle``, ``phases``, final ``stack``). With environments the
-    returned stack is environment 0's assembly, which IS the shared
+    ``best_cycle``, ``returned_cycle``, ``phases``, final ``stack``, and
+    ``alternate``, the other polished design when
+    ``PipelineConfig(return_both=True)``, else ``None``). With environments
+    the returned stack is environment 0's assembly, which IS the shared
     design object.
     """
     if (layers is None) == (design is None):

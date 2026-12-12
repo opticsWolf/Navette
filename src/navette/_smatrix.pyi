@@ -560,8 +560,15 @@ class PipelineConfig:
 
     ``keep_best=True`` (default) returns the design of the macro-cycle
     with the lowest ``mf_end``; ``keep_best=False`` returns the last
-    cycle's design. The search is identical either way, and the result's
-    ``best_cycle`` is reported in both.
+    cycle's design. The search is identical either way. The result reports
+    ``best_cycle`` (lowest ``mf_end``) and ``returned_cycle`` (the design
+    that came back) in both modes.
+
+    ``return_both=True`` also returns the design ``keep_best`` did not
+    pick, given the same final polish, as ``result["alternate"]`` (a dict
+    with ``cycle``, ``final_mf``, ``final_layer_count``,
+    ``final_coating_thickness_nm``, ``stack`` and, when clamps ran,
+    ``clamp_report``). It is ``None`` when the best cycle is the last one.
     """
 
     def __init__(
@@ -587,6 +594,7 @@ class PipelineConfig:
         thin_layer_policy: str = ...,
         inflate_rollback: bool = ...,
         keep_best: bool = ...,
+        return_both: bool = ...,
     ) -> None: ...
 
 class NeedleCycleConfig:

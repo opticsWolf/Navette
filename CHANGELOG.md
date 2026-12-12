@@ -120,6 +120,18 @@ results are unchanged; the bit-exactness fingerprints do not move.
   as before. The search is identical either way (the swap happens after the
   loop), so this only changes which design comes back; `best_cycle` is
   reported in both modes, for comparing the two paths.
+- **Added** `PipelineResult.returned_cycle` (`returned_cycle` in the Python
+  result): the cycle whose design came back. Equal to `best_cycle` when the
+  best design was returned.
+- **Added** `PipelineConfig.return_both: bool = false`. When the run ended
+  above its best `mf_end`, the result also carries the design `keep_best`
+  did not pick as `alternate` (`AlternateDesign` in Rust; a dict with
+  `cycle`, `final_mf`, `final_layer_count`, `final_coating_thickness_nm`,
+  `stack` and optional `clamp_report` in Python), given the same final
+  optimization, clamp sweep and profile refresh. The returned design is
+  polished first and is bit-identical with or without the flag; on joint
+  runs the alternate is polished under its own environment state and the
+  context is restored afterwards. `None` when the best cycle is the last.
 - **Added** `PipelinePhaseResult.inflate_rolled_back` (`inflate_rolled_back`
   key in each Python phase dict): `true` when rollback discarded that cycle's
   inflate step, so a discarded inflate is not mistaken for inflate being off.

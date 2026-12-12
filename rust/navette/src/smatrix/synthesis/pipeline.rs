@@ -78,6 +78,28 @@ pub struct PipelineResult {
     /// restored before finalization; with `keep_best = false` it is only
     /// reported and the last cycle's design is returned.
     pub best_cycle: Option<usize>,
+    /// 1-based `macro_cycle` whose design was returned (the best cycle
+    /// under `keep_best`, the last cycle otherwise), or `None` when no
+    /// macro-cycle completed. Compare with `best_cycle` to see whether the
+    /// returned design is the best one.
+    pub returned_cycle: Option<usize>,
+    /// With `return_both`: the design that was NOT returned, fully
+    /// polished. `None` when `return_both` is off or when the best cycle is
+    /// the last cycle (there is only one design).
+    pub alternate: Option<AlternateDesign>,
+}
+
+/// The second design of a `return_both` run, polished exactly like the
+/// returned one (final optimization, clamp sweep, profile refresh).
+#[derive(Clone, Debug)]
+pub struct AlternateDesign {
+    /// 1-based `macro_cycle` the design came from.
+    pub cycle: usize,
+    pub stack: DesignStack,
+    pub final_mf: f64,
+    pub final_layer_count: usize,
+    pub final_coating_thickness_nm: f64,
+    pub final_clamp_report: Option<ClampReport>,
 }
 
 /// Continuous iterative needle synthesis pipeline.
@@ -426,46 +448,59 @@ impl NeedlePipeline {
         // whenever the run ended above its lowest `mf_end`.
         let last_cycle = phases.last().map(|p| p.macro_cycle);
         let best_cycle = best.as_ref().map(|b| b.cycle);
+        let mut returned_cycle = last_cycle;
+        // With `return_both`, the design keep_best does not pick, with the
+        // environment state it was recorded under.
+        let mut alt_seed: Option<(usize, DesignStack, Option<CompiledEnvironments>)> = None;
         if let Some(b) = best
-            && self.cfg.keep_best
-            && Some(b.cycle) != last_cycle
+            && let Some(last) = last_cycle
+            && b.cycle != last
         {
-            self.stack = b.stack;
-            if let (Some(saved_envs), Some(cur_envs)) = (b.envs, ctx.environments_mut()) {
-                *cur_envs = saved_envs;
+            if self.cfg.keep_best {
+                if self.cfg.return_both {
+                    alt_seed = Some((last, self.stack.clone(), ctx.environments().cloned()));
+                }
+                self.stack = b.stack;
+                if let (Some(saved_envs), Some(cur_envs)) = (b.envs, ctx.environments_mut()) {
+                    *cur_envs = saved_envs;
+                }
+                returned_cycle = Some(b.cycle);
+            } else if self.cfg.return_both {
+                alt_seed = Some((b.cycle, b.stack, b.envs));
             }
         }
 
-        // ── Final optimisation + clamp sweep ──
-        ctx.refine_thicknesses(&mut self.stack)?;
-        // F0.3: the final pass substitutes clamping for removal under
-        // both clamp-up policies; the reported merit is evaluated AFTER
-        // this sweep (the B7 ordering pin asserts it). F1.6: scalable
-        // spans ride the same pass structure - scaled up/capped instead
-        // of removed/refused.
-        let rep_final = self.stack.clamp_all_policy(
-            self.cfg.clamp_min_nm,
-            self.cfg.clamp_max_nm,
-            self.cfg.thin_layer_policy,
-            true,
-        )?;
-        // F1.7 (refresh point 3): the returned stack and the reported
-        // final_mf describe the same object - every merit number shown
-        // to the user is evaluated after a refresh, never on a stale
-        // profile. (F1.6's clamp sweeps scale rate spans; this is where
-        // the scaled span's profile is re-derived.)
-        self.stack.refresh_profiles()?;
-        let final_mf = ctx.evaluate_merit(&self.stack)?;
+        // ── Final optimisation + clamp sweep ── (the returned design first,
+        // so its numbers do not depend on whether `return_both` is on)
+        let (final_mf, final_clamp_report) = Self::polish(&self.cfg, ctx, &mut self.stack)?;
 
-        // F0.2: the final sweep's own report plus any clamps the final
-        // optimization ran, surfaced on the run result (B4: absent when
-        // empty).
-        let mut final_clamp_report = ctx.take_clamp_report().unwrap_or_default();
-        final_clamp_report.merge(rep_final);
-        let final_clamp_report = if final_clamp_report.is_empty() {
-            None
-        } else {
-            Some(final_clamp_report)
+        // The alternate design gets the same polish under its own
+        // environment state; the context is left on the returned design's.
+        let alternate = match alt_seed {
+            None => None,
+            Some((cycle, mut stack, envs)) => {
+                let returned_envs = ctx.environments().cloned();
+                if let (Some(e), Some(cur)) = (envs, ctx.environments_mut()) {
+                    *cur = e;
+                }
+                let (mf, report) = Self::polish(&self.cfg, ctx, &mut stack)?;
+                // As the drivers do for the returned stack: the final clamp
+                // moves primaries only, the copies follow them.
+                if let Some(e) = ctx.environments() {
+                    e.sync(&mut stack)?;
+                }
+                if let (Some(e), Some(cur)) = (returned_envs, ctx.environments_mut()) {
+                    *cur = e;
+                }
+                Some(AlternateDesign {
+                    cycle,
+                    final_layer_count: stack.spans().len(),
+                    final_coating_thickness_nm: stack.coating_thickness_nm(),
+                    stack,
+                    final_mf: mf,
+                    final_clamp_report: report,
+                })
+            }
         };
 
         Ok(PipelineResult {
@@ -477,7 +512,53 @@ impl NeedlePipeline {
             stagnation_detail: stag_detail,
             final_clamp_report,
             best_cycle,
+            returned_cycle,
+            alternate,
         })
+    }
+
+    /// The final polish every returned design gets: final optimization,
+    /// clamp sweep, profile refresh, then the merit. Returns the merit and
+    /// the clamp report (the final sweep's plus any clamps the
+    /// optimization ran; `None` when empty).
+    fn polish<C: DesignContext + ?Sized>(
+        cfg: &PipelineConfig,
+        ctx: &mut C,
+        stack: &mut DesignStack,
+    ) -> Result<(f64, Option<ClampReport>), String> {
+        ctx.refine_thicknesses(stack)?;
+        // F0.3: the final pass substitutes clamping for removal under
+        // both clamp-up policies; the reported merit is evaluated AFTER
+        // this sweep (the B7 ordering pin asserts it). F1.6: scalable
+        // spans ride the same pass structure - scaled up/capped instead
+        // of removed/refused.
+        let rep_final = stack.clamp_all_policy(
+            cfg.clamp_min_nm,
+            cfg.clamp_max_nm,
+            cfg.thin_layer_policy,
+            true,
+        )?;
+        // F1.7 (refresh point 3): the returned stack and the reported
+        // final_mf describe the same object - every merit number shown
+        // to the user is evaluated after a refresh, never on a stale
+        // profile. (F1.6's clamp sweeps scale rate spans; this is where
+        // the scaled span's profile is re-derived.)
+        stack.refresh_profiles()?;
+        let final_mf = ctx.evaluate_merit(stack)?;
+
+        // F0.2: the final sweep's own report plus any clamps the final
+        // optimization ran, surfaced on the run result (B4: absent when
+        // empty).
+        let mut report = ctx.take_clamp_report().unwrap_or_default();
+        report.merge(rep_final);
+        Ok((
+            final_mf,
+            if report.is_empty() {
+                None
+            } else {
+                Some(report)
+            },
+        ))
     }
 }
 
@@ -1466,6 +1547,71 @@ mod tests {
         // Only the returned design differs.
         assert!((on.final_mf - 5.0).abs() < 1e-12 && (d_on - 5.0).abs() < 1e-12);
         assert!((off.final_mf - 20.0).abs() < 1e-12 && (d_off - 20.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn return_both_gives_the_other_design_polished_and_leaves_the_returned_one_alone() {
+        // Cycles end at 10, 5 (best), 20 (last).
+        let script = vec![10.0, 5.0, 20.0];
+        let run = |keep_best: bool, return_both: bool| {
+            let mut p = pipeline(|c| {
+                c.enable_cleanup = false;
+                c.needles_per_cycle = 0;
+                c.max_macro_cycles = 3;
+                c.stagnation_window = usize::MAX;
+                c.keep_best = keep_best;
+                c.return_both = return_both;
+            });
+            let mut ctx = ScriptedThicknessCtx {
+                script_nm: script.clone(),
+                idx: 0,
+            };
+            let res = p.run(&mut ctx, |_, _, _| Ok(())).unwrap();
+            let d = p.stack.films()[0].d_nm;
+            (res, d)
+        };
+        for keep_best in [true, false] {
+            let (single, d_single) = run(keep_best, false);
+            let (both, d_both) = run(keep_best, true);
+            let (ret_cycle, ret_mf, alt_cycle, alt_mf) = if keep_best {
+                (2, 5.0, 3, 20.0)
+            } else {
+                (3, 20.0, 2, 5.0)
+            };
+            // The flag says which design came back, with or without return_both.
+            assert_eq!(single.returned_cycle, Some(ret_cycle));
+            assert_eq!(both.returned_cycle, Some(ret_cycle));
+            assert_eq!(both.best_cycle, Some(2));
+            assert!(single.alternate.is_none());
+            // The returned design is the same with return_both on.
+            assert_eq!(single.final_mf.to_bits(), both.final_mf.to_bits());
+            assert_eq!(d_single.to_bits(), d_both.to_bits());
+            assert!((both.final_mf - ret_mf).abs() < 1e-12);
+            // The alternate is the other design, polished and self-consistent.
+            let alt = both.alternate.as_ref().expect("alternate design");
+            assert_eq!(alt.cycle, alt_cycle);
+            assert!((alt.final_mf - alt_mf).abs() < 1e-12);
+            assert!((alt.stack.films()[0].d_nm - alt_mf).abs() < 1e-12);
+            assert!((alt.final_coating_thickness_nm - alt_mf).abs() < 1e-12);
+            assert_eq!(alt.final_layer_count, alt.stack.spans().len());
+        }
+
+        // Best cycle == last cycle: one design, no alternate.
+        let mut p = pipeline(|c| {
+            c.enable_cleanup = false;
+            c.needles_per_cycle = 0;
+            c.max_macro_cycles = 3;
+            c.stagnation_window = usize::MAX;
+            c.return_both = true;
+        });
+        let mut ctx = ScriptedThicknessCtx {
+            script_nm: vec![10.0, 7.0, 3.0],
+            idx: 0,
+        };
+        let res = p.run(&mut ctx, |_, _, _| Ok(())).unwrap();
+        assert_eq!(res.best_cycle, Some(3));
+        assert_eq!(res.returned_cycle, Some(3));
+        assert!(res.alternate.is_none());
     }
 
     #[test]

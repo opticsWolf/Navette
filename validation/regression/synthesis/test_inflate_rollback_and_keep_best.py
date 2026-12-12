@@ -17,6 +17,11 @@ _N_H = 2.35 + 0.01j
 _N_L = 1.46 + 0.0j
 
 
+def _layout(stack):
+    """(material, thickness) per film - the comparable part of a stack."""
+    return [(f["material"], f["thickness"]) for f in stack.films()]
+
+
 def _problem():
     layers = [
         (np.full(WL.shape, _N_H), 100.0),
@@ -197,3 +202,79 @@ def test_keep_best_never_worsens_or_breaks_joint_multi_environment():
     best_idx = min(range(len(mfs)), key=lambda i: mfs[i])
     assert res["best_cycle"] == res["phases"][best_idx]["macro_cycle"]
     assert res["final_layer_count"] == res["stack"].film_count()
+
+
+@pytest.mark.parametrize("keep_best", [True, False])
+def test_return_both_gives_both_designs_polished(keep_best):
+    """return_both returns the other design too; the returned one is unchanged."""
+    layers, names, materials, tc = _problem()
+
+    def run(return_both):
+        cfg = PipelineConfig(
+            max_macro_cycles=4,
+            needles_per_cycle=2,
+            enable_cleanup=True,
+            enable_inflate=True,
+            stagnation_window=5,
+            stagnation_divergence_count=3,
+            keep_best=keep_best,
+            return_both=return_both,
+        )
+        return run_needle(layers=layers, targets=tc, wavelengths=WL,
+                          materials=materials, pipeline_config=cfg,
+                          names=names, angles_deg=ANGS)
+
+    single, both = run(False), run(True)
+    last = both["phases"][-1]["macro_cycle"]
+    best = both["best_cycle"]
+    assert best < last
+    assert single["alternate"] is None
+    # The signal: which cycle's design came back, in both modes.
+    assert single["returned_cycle"] == both["returned_cycle"] == (best if keep_best else last)
+    # return_both leaves the returned design exactly as it was.
+    assert both["final_mf"] == single["final_mf"]
+    assert _layout(both["stack"]) == _layout(single["stack"])
+    # The alternate is the other design, with the same final polish.
+    alt = both["alternate"]
+    assert alt["cycle"] == (last if keep_best else best)
+    spec = build_merit_spec(tc)
+    ctx = SmatrixContext(spec, WL, angles_deg=ANGS)
+    assert ctx.evaluate_merit(alt["stack"]) == pytest.approx(alt["final_mf"], rel=1e-12)
+    assert alt["final_layer_count"] == alt["stack"].film_count()
+    # Best and last swap places between the two keep_best settings.
+    best_mf = both["final_mf"] if keep_best else alt["final_mf"]
+    last_mf = alt["final_mf"] if keep_best else both["final_mf"]
+    assert best_mf < last_mf
+
+
+def test_return_both_joint_multi_environment():
+    """return_both on a joint run: alternate synced, returned design unchanged."""
+    wl = np.linspace(450.0, 650.0, 21)
+    h, lo, glass = 2.35 + 0j, 1.46 + 0j, 1.52 + 0j
+    seed = [(lo, 90.0, "a"), (h, 60.0, "b"), (lo, 120.0, "c"), (h, 40.0, "d")]
+    envs = [
+        {"name": "bare", "stack": [{"design": "coat"}]},
+        {"name": "laminated", "stack": [{"layers": [(glass, 300.0, "lam")]}, {"design": "coat"}]},
+    ]
+    tc = TargetCollection()
+    for name in ("bare", "laminated"):
+        tc.add(SpectralTarget(wl, np.zeros_like(wl), np.full_like(wl, 0.002),
+                              "s", "R", environment=name, angle_deg=0.0))
+
+    def run(return_both):
+        cfg = PipelineConfig(max_macro_cycles=5, needles_per_cycle=3,
+                             enable_cleanup=False, thin_layer_policy="clamp_up_final",
+                             stagnation_window=100, return_both=return_both)
+        return run_needle(targets=tc, angles_deg=[0.0], wavelengths=wl,
+                          materials={"L": lo, "H": h}, design={"coat": seed},
+                          environments=envs, pipeline_config=cfg, substrate=(glass, "sub"))
+
+    single, both = run(False), run(True)
+    assert both["best_cycle"] < both["phases"][-1]["macro_cycle"]
+    assert both["returned_cycle"] == both["best_cycle"]
+    assert both["final_mf"] == single["final_mf"]
+    assert _layout(both["stack"]) == _layout(single["stack"])
+    alt = both["alternate"]
+    assert alt["cycle"] == both["phases"][-1]["macro_cycle"]
+    assert alt["final_mf"] > both["final_mf"]
+    assert alt["final_layer_count"] == alt["stack"].film_count()
