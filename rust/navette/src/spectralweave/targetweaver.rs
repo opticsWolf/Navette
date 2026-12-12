@@ -77,6 +77,63 @@ impl ResolvedNormMode {
     }
 }
 
+/// The normalization modes a target may name. `auto` resolves to `log` or
+/// `linear`; `absolute` resolves to `linear` with `nf = 1`, so tolerances
+/// and band are raw units of the quantity.
+pub const NORM_MODES: [&str; 6] = ["auto", "linear", "log", "phase", "complex", "absolute"];
+
+/// Refuse a normalization mode outside [`NORM_MODES`]. `resolve_norm`
+/// reads any other string as `auto`, so a misspelt mode would otherwise
+/// pass without a word.
+pub fn check_norm_mode(mode: &str) -> Result<(), String> {
+    if NORM_MODES.contains(&mode) {
+        Ok(())
+    } else {
+        Err(format!(
+            "normalization_mode {mode:?} is not one of \"auto\", \"linear\", \"log\", \
+             \"phase\", \"complex\", \"absolute\""
+        ))
+    }
+}
+
+/// The front and back R/T/A labels: intensities bounded in [0, 1], where a
+/// tolerance reads naturally as an absolute error bar.
+pub(crate) fn is_bounded_intensity(spectral: &str) -> bool {
+    matches!(spectral, "R" | "T" | "A" | "RB" | "TB" | "AB")
+}
+
+/// The linear `nf` above which a bounded intensity warns: its curve mean is
+/// below 0.05, so every tolerance is more than 20x tighter in raw units
+/// than the number written.
+pub const TIGHT_NF: f64 = 20.0;
+
+/// One curve's resolved normalization: the mode and factor every point
+/// shares, and whether linear scaling tightened a bounded intensity's
+/// tolerances past [`TIGHT_NF`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NormResolution {
+    pub mode: ResolvedNormMode,
+    pub norm_factor: f64,
+    pub tightened: bool,
+}
+
+impl NormResolution {
+    /// The tightening warning for the demand `what` (e.g. `spectral[2]`)
+    /// on label `spectral`, or `None`. ASCII only: it reaches Python.
+    pub fn warning(&self, what: &str, spectral: &str) -> Option<String> {
+        self.tightened.then(|| {
+            format!(
+                "{what}: {spectral} is normalized linearly by its curve mean ({:.3e}), so its \
+                 tolerances are fractions of that mean, {:.0}x tighter in raw {spectral} than \
+                 the numbers written. Pass normalization_mode=\"absolute\" to read them as raw \
+                 {spectral}.",
+                1.0 / self.norm_factor,
+                self.norm_factor
+            )
+        })
+    }
+}
+
 #[derive(Clone)]
 /// One ingested target curve: activation kind, normalisation, the
 /// pre-normalized values plus per-point tolerances, and the scaled band
@@ -143,7 +200,13 @@ impl TargetWeaver {
     /// curve per call); angular targets MUST resolve once over the full
     /// angle curve and share the result across points — per-point
     /// resolution would weight each angle by its own magnitude.
-    pub fn resolve_norm(raw_targets: &[f64], mode_str: &str) -> (ResolvedNormMode, f64) {
+    ///
+    /// `absolute` is `linear` with `nf = 1`. `spectral` is the curve's
+    /// label; a bounded intensity (R, T, A, RB, TB, AB) that resolves
+    /// linear with `nf >` [`TIGHT_NF`] comes back `tightened`. Any string
+    /// outside [`NORM_MODES`] reads as `auto`; intake refuses those first
+    /// ([`check_norm_mode`]).
+    pub fn resolve_norm(raw_targets: &[f64], mode_str: &str, spectral: &str) -> NormResolution {
         let mut t_min = f64::MAX;
         let mut t_max = f64::MIN;
         let mut t_sum = 0.0;
@@ -162,7 +225,7 @@ impl TargetWeaver {
             "phase" => ResolvedNormMode::Phase,
             "complex" => ResolvedNormMode::Complex,
             "log" => ResolvedNormMode::Log,
-            "linear" => ResolvedNormMode::Linear,
+            "linear" | "absolute" => ResolvedNormMode::Linear,
             _ => {
                 // "auto" default: require strictly positive data for log, and >= 100x dynamic range
                 if t_min > 0.0 && (t_max / t_min) >= 100.0 {
@@ -173,8 +236,19 @@ impl TargetWeaver {
             }
         };
 
-        let norm_factor = Self::norm_factor_for(&resolved_mode, raw_targets, t_min, t_max, t_sum);
-        (resolved_mode, norm_factor)
+        let norm_factor = if mode_str == "absolute" {
+            1.0
+        } else {
+            Self::norm_factor_for(&resolved_mode, raw_targets, t_min, t_max, t_sum)
+        };
+        let tightened = resolved_mode == ResolvedNormMode::Linear
+            && is_bounded_intensity(spectral)
+            && norm_factor > TIGHT_NF;
+        NormResolution {
+            mode: resolved_mode,
+            norm_factor,
+            tightened,
+        }
     }
 
     /// Normalization factor for a resolved mode (see `resolve_norm`).
@@ -230,6 +304,7 @@ impl TargetWeaver {
     /// `band` holds raw-unit half-widths for the `r`/`c` kinds (empty or
     /// all-zero when unused); it is scaled by the same `norm_factor` as the
     /// targets (per-point exact mapping in log mode, first-order otherwise).
+    /// Returns the curve's [`NormResolution`] so the caller can warn.
     pub fn register_metadata(
         &self,
         uid: usize,
@@ -242,21 +317,24 @@ impl TargetWeaver {
         weight: f64,
         count_norm: Option<f64>,
         integral: bool,
-    ) {
-        let (resolved_mode, norm_factor) = Self::resolve_norm(raw_targets, mode_str);
+    ) -> NormResolution {
+        // Keys are built from `(angle, polarization, spectral)`, so the
+        // label sits in the field named `polarisation`.
+        let res = Self::resolve_norm(raw_targets, mode_str, &key.polarisation);
         self.register_metadata_resolved(
             uid,
             key,
             raw_targets,
             tolerances,
             kind,
-            resolved_mode,
-            norm_factor,
+            res.mode,
+            res.norm_factor,
             band,
             weight,
             count_norm,
             integral,
-        )
+        );
+        res
     }
 
     /// `register_metadata` with a pre-resolved `(mode, factor)` — the
@@ -340,5 +418,98 @@ impl TargetWeaver {
             .or_default()
             .entries
             .insert(key, entry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_is_linear_with_unit_factor() {
+        for vals in [[0.0, 0.0], [0.0045, 0.0045], [0.5, 0.9], [1e-15, 1e-15]] {
+            let r = TargetWeaver::resolve_norm(&vals, "absolute", "R");
+            assert_eq!(r.mode, ResolvedNormMode::Linear);
+            assert_eq!(r.norm_factor, 1.0);
+            assert!(!r.tightened, "{vals:?}");
+        }
+    }
+
+    #[test]
+    fn existing_modes_keep_their_factor() {
+        // The label only adds the flag: mode and factor are unchanged.
+        let r = TargetWeaver::resolve_norm(&[0.5, 0.5], "auto", "R");
+        assert_eq!((r.mode, r.norm_factor), (ResolvedNormMode::Linear, 2.0));
+        let r = TargetWeaver::resolve_norm(&[0.0, 0.0], "linear", "R");
+        assert_eq!((r.mode, r.norm_factor), (ResolvedNormMode::Linear, 1.0));
+        let r = TargetWeaver::resolve_norm(&[1e-4, 0.99], "auto", "T");
+        assert_eq!(r.mode, ResolvedNormMode::Log);
+        assert!(!r.tightened);
+    }
+
+    #[test]
+    fn tightened_only_for_bounded_intensities_past_the_threshold() {
+        let low = [0.0045, 0.0045];
+        for label in ["R", "T", "A", "RB", "TB", "AB"] {
+            for mode in ["auto", "linear"] {
+                let r = TargetWeaver::resolve_norm(&low, mode, label);
+                assert!(r.tightened, "{label} {mode}");
+                let w = r.warning("spectral[0]", label).unwrap();
+                assert!(w.contains("absolute") && w.contains("222x"), "{w}");
+                assert!(w.is_ascii());
+            }
+        }
+        // Unbounded or signed labels, and levels at or above 0.05, stay quiet.
+        assert!(!TargetWeaver::resolve_norm(&low, "auto", "S1R").tightened);
+        assert!(!TargetWeaver::resolve_norm(&low, "auto", "RatioR").tightened);
+        assert!(!TargetWeaver::resolve_norm(&[0.05, 0.05], "auto", "R").tightened);
+        assert!(TargetWeaver::resolve_norm(&[0.049, 0.049], "auto", "R").tightened);
+        // The all-zero curve resolves nf = 1 and is not tightened.
+        assert!(!TargetWeaver::resolve_norm(&[0.0, 0.0], "auto", "R").tightened);
+        assert!(
+            TargetWeaver::resolve_norm(&low, "auto", "R")
+                .warning("x", "R")
+                .is_some()
+        );
+        assert!(
+            TargetWeaver::resolve_norm(&[0.5], "auto", "R")
+                .warning("x", "R")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unknown_modes_are_refused() {
+        for m in NORM_MODES {
+            assert!(check_norm_mode(m).is_ok(), "{m}");
+        }
+        for m in ["absolut", "Linear", "", "relative"] {
+            assert!(check_norm_mode(m).unwrap_err().contains("absolute"), "{m}");
+        }
+    }
+
+    #[test]
+    fn absolute_reads_tolerance_and_band_in_raw_units() {
+        let tw = TargetWeaver::new(4, 1e-12);
+        let key = OpticalKey::from((0.0, "u".to_string(), "R".to_string()));
+        let res = tw.register_metadata(
+            7,
+            key.clone(),
+            &[0.0045, 0.0045],
+            &[0.005, 0.005],
+            TargetKind::Range,
+            "absolute",
+            &[0.002, 0.002],
+            1.0,
+            None,
+            false,
+        );
+        assert!(!res.tightened);
+        let meta = tw.target_metadata.read();
+        let e = &meta[&7].entries[&key];
+        assert_eq!(e.norm_factor, 1.0);
+        assert_eq!(&e.normalized_targets[..], &[0.0045, 0.0045]);
+        assert_eq!(&e.tolerances[..], &[0.005, 0.005]);
+        assert_eq!(&e.band[..], &[0.002, 0.002]);
     }
 }

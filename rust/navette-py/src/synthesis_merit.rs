@@ -204,8 +204,14 @@ pub(crate) fn compile_merit_spec(py: Python<'_>, request_json: &str) -> PyResult
         .map_err(PyValueError::new_err)?;
     // Warned, not refused (W8a): a retardance demand at 0 deg only is
     // unreachable, not malformed.
+    // Likewise an R/T/A demand whose linear normalization tightens its
+    // tolerances past 20x: legal, but rarely what the numbers meant.
     let user_warning = py.get_type::<pyo3::exceptions::PyUserWarning>();
-    for msg in navette::smatrix::synthesis::targets::sp_contrast_warnings(&set) {
+    use navette::smatrix::synthesis::targets::{norm_warnings, sp_contrast_warnings};
+    for msg in sp_contrast_warnings(&set)
+        .into_iter()
+        .chain(norm_warnings(&set))
+    {
         PyErr::warn(
             py,
             &user_warning,

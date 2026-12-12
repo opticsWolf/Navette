@@ -72,6 +72,33 @@ the stack.
 - When the neighbours are consumed to zero, the reported stored split
   between them is even, because the rows no longer carry the ratio.
 
+### Targets: absolute normalization (tolerance semantics, PR 1 of 2)
+
+`linear` normalization (and `auto` when it resolves linear) divides a curve
+by one mean, so its tolerances are fractions of that mean. A low R/T/A
+curve therefore tightens them silently: at `tolerances=0.005`, R = 0.0045
+weighs about 49,000x more than R = 0, and R = 1e-15 about 1e30x. Existing
+results are unchanged; the bit-exactness fingerprints do not move.
+
+- **Added** `normalization_mode="absolute"`: linear with `nf = 1`, so
+  `tolerances` and `band` are raw units of the quantity at every level. It
+  exports as `mode == "linear"`, `norm_factor == 1`, so converters and the
+  fold read it unchanged. Stokes labels, otherwise forced `linear`, keep it.
+- **Added** a `UserWarning` from `TargetCollection.build_weaver()` (via
+  `TargetWeaver.add_spectral_target` / `add_angular_target`) and from
+  `build_merit_spec()` when an R/T/A/RB/TB/AB curve resolves linear with
+  `nf > 20` (mean below 0.05). `phase=True` demands are exempt.
+  `TargetWeaver::resolve_norm` now takes the curve's label and returns a
+  `NormResolution { mode, norm_factor, tightened }`; `register_metadata`
+  returns it; `targets::norm_warnings` lists the compile-path lines.
+- **Changed** an unknown `normalization_mode` is refused at intake
+  (`TargetSet` parsing, both `TargetWeaver` doors). It used to resolve as
+  `auto` without a word.
+- **Docs** `docs/spectralweave-target-kinds.md` and the `SpectralTarget`
+  docstring now state the all-zero exception, the one mean shared by a
+  whole curve, the almost-cancelling signed-curve edge, and that the
+  band-less `r` box is ±tol × mean in raw units.
+
 ## [0.11.0] - native A4 material bounds
 
 A4 moves per-material thickness bounds, pin semantics and insertion grammar
