@@ -5,7 +5,19 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
-## [Unreleased] - gradient interlayers
+## [0.12.0] - gradient interlayers, absolute tolerances, best-design retention
+
+Three things land in 0.12.0. Gradient interlayers are a new layer type
+between two films. `normalization_mode="absolute"` reads tolerances and
+bands as raw R/T/A, and a warning flags low-level curves whose linear
+normalization tightens their tolerances (PR 1 of the tolerance work; the
+breaking `auto` change is issue #5). The needle pipeline now returns the best
+design it saw instead of its last one (`keep_best`, on by default), can return
+both (`return_both`), and can undo an inflate step that made things worse
+(`inflate_rollback`, off by default). Keep-best changes the returned design
+of runs whose last cycle ended above their best; the search itself is
+unchanged. Bench fingerprint `46dc154d6946ee40` unchanged; the needle pin is
+re-recorded on both platforms.
 
 A gradient interlayer is a new layer type (`LayerType::Interlayer`,
 `layer_type = 3`) that sits between two films and names no material of its
