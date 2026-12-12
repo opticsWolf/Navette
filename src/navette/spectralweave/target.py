@@ -125,17 +125,20 @@ class SpectralTarget:
     soft center box (reduced ``(d/band)^2`` inside, exceedance + 1 outside).
     ``band`` is a per-point half-width in raw units (scalar broadcasts);
     omit it and ``r`` falls back to ±``tolerances``, ``c`` to ``e``.
-    Tolerances are fractions of the curve level (linear/log), absolute
-    radians (phase), raw units (``"absolute"``) — see
-    ``docs/spectralweave-target-kinds.md``. In ``linear`` the level is ONE
-    mean for the whole curve, so a curve of R = 0.0045 reads
-    ``tolerances=0.005`` as ±2.25e-5 raw R, while an all-zero curve reads
-    it as ±0.005; and the fallback ``r`` box is ±``tolerances`` × that
-    mean, not ±``tolerances`` raw. ``normalization_mode="absolute"`` reads
-    tolerances and band both as raw units of the quantity (nf = 1), the
-    usual reading for R/T/A error bars. An R/T/A curve whose linear
-    normalization tightens its tolerances more than 20x (mean below 0.05)
-    raises a ``UserWarning`` pointing at ``"absolute"``.
+    ``normalization_mode="auto"`` selects log for a strictly positive
+    curve with max/min ≥ 100. Its fallback for R/T/A/RB/TB/AB is
+    ``"absolute"``, which reads tolerances and band in raw units
+    (exported as ``"linear"`` with nf = 1). The fallback for other
+    quantities is ``"linear"``.
+    Relative linear scaling uses one mean absolute value for the whole
+    curve. For R = 0.0045, explicit ``"linear"`` reads
+    ``tolerances=0.005`` as ±2.25e-5 raw R. The fallback ``r`` box
+    uses that same window. Explicit ``"linear"`` requires a mean
+    magnitude of at least 1e-12 and issues a ``UserWarning`` for a
+    bounded intensity below 0.05. Use ``"absolute"`` for raw units at any
+    level. Log tolerances are relative to the mean absolute log magnitude,
+    and phase tolerances are in radians. See
+    ``docs/spectralweave-target-kinds.md``.
     ``weight`` multiplies the target's merit sum (default 1; relative
     importance across targets — the 200-pt vs 10-pt density question).
     ``weights`` (one per point) or ``weight_profile`` multiply ``weight``

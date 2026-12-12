@@ -677,14 +677,10 @@ struct Exported {
     integral: bool,
 }
 
-/// The normalization mode a target ingests with: phase labels are raw
-/// radians, Stokes labels are signed (never log, so `linear` unless the
-/// target asked for `absolute`), every other label keeps its own mode.
+/// Phase labels ingest raw. The shared resolver handles other labels.
 fn ingest_mode<'a>(spectral: &str, normalization_mode: &'a str) -> &'a str {
     if phase_only(spectral) {
         "phase"
-    } else if stokes(spectral).is_some() && normalization_mode != "absolute" {
-        "linear"
     } else {
         normalization_mode
     }
@@ -702,6 +698,7 @@ fn ingest_spectral(weaver: &TargetWeaver, t: &SpectralTarget) -> Result<(), Stri
         .ok_or_else(|| "Invalid kind (use 'e', 'a', 'b', 'r', or 'c')".to_string())?;
     check_norm_mode(&t.normalization_mode)?;
     let mode = ingest_mode(&t.spectral, &t.normalization_mode);
+    let res = TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)?;
     let key = OpticalKey::from((t.angle.get(), t.polarization.clone(), t.spectral.clone()));
     let frame = weaver.create_dedicated_frame(&t.wavelengths)?;
     frame.set_data(
@@ -711,13 +708,14 @@ fn ingest_spectral(weaver: &TargetWeaver, t: &SpectralTarget) -> Result<(), Stri
     )?;
     weaver.inner.inner.map_frame_to_key(&key, &frame);
     let count_norm = t.normalize_count.then_some(n as f64);
-    weaver.register_metadata(
+    weaver.register_metadata_resolved(
         frame.uid,
         key,
         &t.values,
         &t.tolerances,
         kind,
-        mode,
+        res.mode,
+        res.norm_factor,
         &band,
         t.weight,
         count_norm,
@@ -739,7 +737,7 @@ fn ingest_angular(weaver: &TargetWeaver, t: &AngularTarget) -> Result<(), String
     check_norm_mode(&t.normalization_mode)?;
     let mode = ingest_mode(&t.spectral, &t.normalization_mode);
     // Resolve normalization ONCE over the full curve and share it.
-    let shared = TargetWeaver::resolve_norm(&t.values, mode, &t.spectral);
+    let shared = TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)?;
     let (shared_mode, shared_nf) = (shared.mode, shared.norm_factor);
     let wl_point = vec![t.wavelength];
     let frame = weaver.create_dedicated_frame(&wl_point)?;
@@ -972,31 +970,32 @@ pub fn sp_contrast_warnings(set: &TargetSet) -> Vec<String> {
     out
 }
 
-/// One line per R/T/A demand whose linear normalization tightens its
-/// tolerances past `TIGHT_NF` (curve mean below 0.05): the tolerances read
-/// as fractions of a small mean, not as raw R/T/A. Resolved exactly as
-/// ingestion resolves them. A `phase=True` demand is skipped: compilation
-/// drops its factor. The demand compiles; the caller warns.
+/// One line per explicitly linear R/T/A demand whose normalization
+/// tightens its tolerances past `TIGHT_NF` (mean magnitude below 0.05).
+/// Successful resolutions can warn. Compilation reports invalid resolutions.
+/// A `phase=True` demand is skipped because compilation drops its factor.
 pub fn norm_warnings(set: &TargetSet) -> Vec<String> {
     let mut out = Vec::new();
     for (i, t) in set.spectral.iter().enumerate() {
-        if t.phase {
+        if t.phase || t.normalization_mode != "linear" {
             continue;
         }
         let mode = ingest_mode(&t.spectral, &t.normalization_mode);
         out.extend(
             TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)
-                .warning(&format!("spectral[{i}]"), &t.spectral),
+                .ok()
+                .and_then(|res| res.warning(&format!("spectral[{i}]"), &t.spectral)),
         );
     }
     for (i, t) in set.angular.iter().enumerate() {
-        if t.phase {
+        if t.phase || t.normalization_mode != "linear" {
             continue;
         }
         let mode = ingest_mode(&t.spectral, &t.normalization_mode);
         out.extend(
             TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)
-                .warning(&format!("angular[{i}]"), &t.spectral),
+                .ok()
+                .and_then(|res| res.warning(&format!("angular[{i}]"), &t.spectral)),
         );
     }
     out
@@ -1607,23 +1606,23 @@ mod tests {
         assert_eq!((t.transform, t.norm_factor), (SimTransform::Linear, 1.0));
         assert_eq!(&t.tolerances[..], &[0.005, 0.005]);
         let spec = compile_merit_spec(&set(low("auto"))).unwrap();
+        assert_eq!(spec.targets()[0].norm_factor, 1.0);
+        let spec = compile_merit_spec(&set(low("linear"))).unwrap();
         assert!((spec.targets()[0].norm_factor - 1.0 / 0.0045).abs() < 1e-9);
 
         assert!(norm_warnings(&set(low("absolute"))).is_empty());
-        for mode in ["auto", "linear"] {
-            let w = norm_warnings(&set(low(mode)));
-            assert_eq!(w.len(), 1, "{mode}");
-            assert!(
-                w[0].starts_with("spectral[0]: R ") && w[0].contains("222x"),
-                "{}",
-                w[0]
-            );
-        }
+        assert!(norm_warnings(&set(low("auto"))).is_empty());
+        let w = norm_warnings(&set(low("linear")));
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].starts_with("spectral[0]: R ") && w[0].contains("222x"),
+            "{w:?}"
+        );
         // Phase demands drop their factor at compile: nothing to warn about.
         assert!(
             norm_warnings(&set(SpectralTarget {
                 phase: true,
-                ..low("auto")
+                ..low("linear")
             }))
             .is_empty()
         );
@@ -1637,7 +1636,7 @@ mod tests {
             polarization: "s".to_string(),
             spectral: "T".to_string(),
             kind: "b".to_string(),
-            normalization_mode: "auto".to_string(),
+            normalization_mode: "linear".to_string(),
             band: None,
             phase: false,
             weight: 1.0,
@@ -1705,8 +1704,10 @@ mod tests {
                 .norm_factor
         };
         assert_eq!(nf("absolute"), 1.0);
-        assert!(
-            nf("log") > 1000.0,
+        assert_eq!(nf("auto"), 1.0 / 1.0005);
+        assert_eq!(
+            nf("log"),
+            nf("auto"),
             "log on a Stokes label still reads linear"
         );
     }
@@ -2022,6 +2023,7 @@ mod tests {
     #[test]
     fn stokes_labels_compile() {
         use crate::smatrix::synthesis::merit::{SimTransform, StokesQuantity};
+        use crate::spectralweave::targetweaver::is_stokes_label;
         let input = [0.3, -0.5, 0.6];
         let target = |label: &str, pol: &str, phase: bool, si: Option<[f64; 3]>| SpectralTarget {
             spectral: label.to_string(),
@@ -2051,6 +2053,7 @@ mod tests {
             ("S3T", "Tp", StokesQuantity::S3),
             ("DOPT", "Tp", StokesQuantity::Dop),
         ] {
+            assert_eq!(stokes(label).is_some(), is_stokes_label(label), "{label}");
             let spec = compile(target(label, "u", false, Some(input))).unwrap();
             let t = &spec.targets()[0];
             assert_eq!(
@@ -2074,6 +2077,9 @@ mod tests {
                 let err = compile(target(label, pol, phase, si)).unwrap_err();
                 assert!(err.contains(want), "{label}/{pol}: {err}");
             }
+        }
+        for label in ["R", "DiattR", "RetT", "S4R", "S1RB", "DOP"] {
+            assert_eq!(stokes(label).is_some(), is_stokes_label(label), "{label}");
         }
         let err = compile(target("R", "s", false, Some(input))).unwrap_err();
         assert!(err.contains("takes no stokes_input"), "{err}");

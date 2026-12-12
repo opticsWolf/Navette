@@ -92,45 +92,33 @@ back face, and the run's substrate is the medium behind the plate.
 
 ## Normalization strategy (verified)
 
-Each target curve is self-normalized at ingestion so heterogeneous
-quantities (R ~ 1, weak T ~ 0.01, phases in radians) contribute comparably:
-values are scaled to O(1), the sim is scaled identically, and the residual
-is divided by the **raw** tolerance. Consequences:
+Each target curve resolves its normalization at ingestion. The target and
+simulation use the same transform and factor, and the residual is divided
+by the supplied tolerance.
 
 | mode | norm_factor | scaled values | tolerance means |
 |---|---|---|---|
-| `linear` | $1/\|mean\|$ | raw·nf | **fraction of the curve mean** |
+| `linear` | $1/\operatorname{mean}(\lvert t\rvert)$ | raw·nf | **fraction of the mean target magnitude** |
 | `log` | $1/mean(\|log_{10}\|)$ | log₁₀·nf | fraction of the mean log magnitude |
 | `phase` | $1$ | raw (radians) | absolute radians |
 | `complex` | $1$ | raw (no normalization) | raw units |
 | `absolute` | $1$ | raw (resolves as `linear`) | **raw units** of the quantity |
-| `auto` | log iff all-positive and max/min ≥ 100×, else linear | — | — |
+| `auto` | log if all-positive and max/min ≥ 100×; otherwise absolute for R/T/A/RB/TB/AB, linear for other labels | — | — |
 
-So `tolerances=[0.05]` on an R ~ 0.5 curve is an effective absolute window
-of 0.025 (5% of the mean) — tolerances are **relative to the curve level**,
-not absolute, except in phase/complex/absolute modes. Any other mode
-string is refused at intake (it used to resolve as `auto`).
+With the default `auto`, `tolerances=0.005` gives a raw window of ±0.005
+at R = 0, 1e-15, 0.0045 or 0.5, and at every point of
+`[0, 0, 0.0045, 0.0045, 0.0045]`. Strictly positive high-dynamic-range
+curves still use log. Set `normalization_mode="linear"` to retain relative
+weighting for a non-negative curve. At R = 0.0045 this gives a raw window
+of ±2.25e-5.
 
-**Small levels.** The level is the curve mean, so a low curve tightens its
-tolerances by the same factor. At `tolerances=0.005` (default `auto`, so
-`linear`):
-
-| target curve | nf | effective raw window | merit weight vs R = 0 |
-|---|---|---|---|
-| R = 0 everywhere | 1 (all-zero guard) | ±0.005 | 1× |
-| R = 0.0045 | 222 | ±2.25e-5 | ≈ 49,000× |
-| R = 1e-15 | 1e15 | ±5e-18 | 1e30× |
-| [0, 0, 0.0045, 0.0045, 0.0045] | 370 | ±1.35e-5 at **every** point | ≈ 137,000× |
-
-Two consequences: a demand that reads as continuous (R = 0 vs R ≤ 0.45%)
-is weighted discontinuously, and because one mean serves the whole curve,
-splitting or merging curves changes the weights (the R = 0 points of the
-last row inherit the 0.45% points' window). For R/T/A error bars use
-`normalization_mode="absolute"`, which reads `tolerances` and `band` as raw
-R/T/A at every level. An R/T/A/RB/TB/AB curve that resolves `linear` with
-nf > 20 (mean below 0.05) raises a `UserWarning` saying so, from both
-`TargetCollection.build_weaver()` and `build_merit_spec()`. `phase=True`
-demands are exempt: compilation drops their factor.
+Explicit `linear` requires a mean magnitude of at least `1e-12`. This
+floor rejects numerical noise while allowing optical levels such as
+`1e-4` stopbands. Use `absolute` for curves below the floor. Explicit
+`linear` on R/T/A/RB/TB/AB issues a `UserWarning` on both build paths
+when the factor exceeds 20 (mean magnitude below 0.05).
+`build_merit_spec()` skips this warning for `phase=True` demands
+because compilation drops their factor. Both paths reject unknown modes.
 
 The same triple
 (normalized, nf, floored tolerances) feeds `calculate_merit`, `MeritSpec`
@@ -142,11 +130,10 @@ Resolution scope and guards:
   curve, and — since the angular fix — one shared pair for a whole
   angular curve (previously each angle normalized itself, weighting equal
   absolute deviations differently per point).
-- **Zero-mean guard** (linear): mean-normalization would explode on
-  zero-mean/cancelling data (old nf hit 1e12), so when
-  $|mean| \le 10^{-9}\cdot spread$ the curve scales by the half-range
-  instead (exact O(1) for symmetric data); all-constant data keeps raw
-  scale (nf = 1). Non-degenerate curves are bit-for-bit legacy.
+- **Mean magnitude** (linear): a signed curve such as
+  S1R = [-1, -1, 1, 1.001] has mean magnitude 1.00025 and
+  nf ≈ 0.99975. An all-zero curve uses nf = 1 if linear was selected
+  implicitly.
 - **~= 1 guard** (log): all-$|log| \approx 0$ data (values ~= 1) falls
   back to raw log scale for the same reason.
 - Tolerance floor (`tolerance_floor`, default 1e-12) clamps near-zero
@@ -157,10 +144,6 @@ Resolution scope and guards:
   `mode == "linear"` with `norm_factor == 1`, so every converter and the
   fold read it unchanged. Stokes labels, forced `linear` otherwise (they are
   signed, never log), keep `absolute` when asked for it.
-- The zero-mean guard has its own edge: a signed curve that *almost*
-  cancels scales by its tiny mean. S1R = [-1, -1, 1, 1] resolves nf = 1,
-  [-1, -1, 1, 1.001] nf = 4000. Use `absolute` for signed curves near
-  zero mean.
 
 ## Weights, count normalization, integral targets
 
@@ -268,8 +251,8 @@ in Rust. Omitting `band`:
 
 - `r` falls back to `tol` as the half-width (dead-band of ±tolerance).
   The tolerance lives in the scaled space, so in `linear` that box is
-  ±tol × curve mean in raw units, whereas an explicit `band` is raw: the
-  two differ by the mean. Under `absolute` (nf = 1) they coincide;
+  ±tol × mean target magnitude in raw units. An explicit `band`
+  is always in raw units. Under `absolute` (nf = 1) they coincide;
 - `c` degrades gracefully to `e`.
 
 `MeritSpec` accepts an empty `band` array meaning all-zero (unused).

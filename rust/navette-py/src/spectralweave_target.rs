@@ -88,7 +88,6 @@ impl PyTargetWeaver {
             PyValueError::new_err("Invalid kind (use 'e', 'a', 'b', 'r', or 'c')")
         })?;
         check_norm_mode(&norm_mode).map_err(PyValueError::new_err)?;
-        let label = spectral.clone();
         if !weight.is_finite() || weight < 0.0 {
             return Err(PyValueError::new_err(format!(
                 "weight must be finite and >= 0 (got {weight})"
@@ -110,6 +109,9 @@ impl PyTargetWeaver {
                 ));
             }
         }
+        let res = TargetWeaver::resolve_norm(val, &norm_mode, &spectral)
+            .map_err(PyValueError::new_err)?;
+        warn_tightened(py, &res, "add_spectral_target", &spectral)?;
         let key = OpticalKey::from((angle.get(), polarization, spectral));
 
         let wl_ptr = wl.as_ptr() as usize;
@@ -123,7 +125,7 @@ impl PyTargetWeaver {
             None => (0usize, 0usize),
         };
 
-        let res = py.detach(move || -> PyResult<NormResolution> {
+        py.detach(move || -> PyResult<()> {
             let wl_data = unsafe { std::slice::from_raw_parts(wl_ptr as *const f64, wl_len) };
             let val_data = unsafe { std::slice::from_raw_parts(val_ptr as *const f64, val_len) };
             let tol_data = unsafe { std::slice::from_raw_parts(tol_ptr as *const f64, tol_len) };
@@ -144,12 +146,21 @@ impl PyTargetWeaver {
             self.inner.inner.inner.map_frame_to_key(&key, &frame);
 
             let count_norm = normalize_count.then_some(val_len as f64);
-            Ok(self.inner.register_metadata(
-                frame.uid, key, val_data, tol_data, k, &norm_mode, band_data, weight, count_norm,
+            self.inner.register_metadata_resolved(
+                frame.uid,
+                key,
+                val_data,
+                tol_data,
+                k,
+                res.mode,
+                res.norm_factor,
+                band_data,
+                weight,
+                count_norm,
                 integral,
-            ))
-        })?;
-        warn_tightened(py, &res, "add_spectral_target", &label)
+            );
+            Ok(())
+        })
     }
 
     /// Export every ingested entry for converters (insertion order): one dict
@@ -253,7 +264,8 @@ impl PyTargetWeaver {
         // it across points (per-point resolution would weight each angle by
         // its own magnitude, unlike spectral targets).
         check_norm_mode(&norm_mode).map_err(PyValueError::new_err)?;
-        let shared = TargetWeaver::resolve_norm(vals, &norm_mode, &spectral);
+        let shared = TargetWeaver::resolve_norm(vals, &norm_mode, &spectral)
+            .map_err(PyValueError::new_err)?;
         warn_tightened(py, &shared, "add_angular_target", &spectral)?;
         let (shared_mode, shared_nf) = (shared.mode, shared.norm_factor);
         let a_len = angs.len();

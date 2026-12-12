@@ -2540,13 +2540,14 @@ mod tests {
                         "spectral": [{
                             "wavelengths": WLS, "values": zeros, "tolerances": ones,
                             "angle_deg": angle_deg, "polarization": "u",
-                            "spectral": label, "normalization_mode": "linear",
+                            "spectral": label, "normalization_mode": "absolute",
                         }],
                     }))
                     .unwrap();
                     let mut ctx = ctx3(compile_merit_spec(&set).unwrap());
                     ctx.sin_theta = vec![deg(angle_deg).get().sin()];
                     let nf = ctx.spec.targets()[0].norm_factor;
+                    assert_eq!(nf, 1.0, "{label}");
                     assert_eq!(ctx.spec.targets()[0].ratio, Some(f), "{label}");
                     let mut r = Vec::new();
                     ctx.spec

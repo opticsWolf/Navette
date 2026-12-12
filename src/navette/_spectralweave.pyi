@@ -132,7 +132,14 @@ class OpticalWeaver:
     def __len__(self) -> int: ...
 
 class TargetWeaver:
-    """Target curves in merit space, distributed over the same frame store."""
+    """Target curves in merit space, distributed over the same frame store.
+
+    For either intake method, ``norm_mode="auto"`` tries log for strictly
+    positive curves with max/min ≥ 100. Its fallback is absolute for
+    R/T/A/RB/TB/AB and linear for other quantities. Absolute exports as
+    linear with a unit factor. Relative linear scaling uses the mean
+    absolute value, and explicit linear requires it to be at least 1e-12.
+    """
 
     def __init__(self, cache_size: int = ..., tolerance_floor: float = ...) -> None: ...
     def add_spectral_target(

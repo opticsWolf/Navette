@@ -5,6 +5,19 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [Unreleased]
+
+### Breaking
+
+- `normalization_mode="auto"` now uses raw tolerances for R/T/A/RB/TB/AB
+  unless the positive curve spans at least 100× and selects log. Set
+  `normalization_mode="linear"` to retain relative weighting.
+- Explicit `linear` refuses mean target magnitudes below `1e-12`.
+  Use `normalization_mode="absolute"` for raw tolerances at those levels.
+- Relative linear normalization uses the mean absolute target value.
+  Opposite signs on Stokes and diattenuation curves no longer cancel
+  when computing the scale.
+
 ## [0.11.0] - native A4 material bounds, gradient interlayers, absolute tolerances, best-design retention
 
 0.11.0 was never published on its own, so this release carries everything
