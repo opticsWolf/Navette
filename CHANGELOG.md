@@ -33,7 +33,7 @@ than its neighbours together is cut down to their sum when the stack is
 built, with a warning, and the neighbours go to zero thickness but stay in
 the stack.
 
-### Added
+### Added (gradient interlayers)
 
 - `LayerType::Interlayer` (Rust) and `LayerType.INTERLAYER` (Python), with
   the cut and its inverse in `structure::interlayer`. The cut runs in
@@ -65,7 +65,7 @@ the stack.
 - `DesignStack.interlayers()` reports each interlayer's rows, its two
   neighbour rows and materials, and the current and stored thicknesses.
 
-### Synthesis semantics
+### Synthesis semantics (interlayers)
 
 - The optimiser moves the physical rows (upper neighbour, interlayer,
   lower neighbour, each ≥ 0). That set is exactly the stored values with
@@ -77,7 +77,7 @@ the stack.
   may split a neighbour, and the interlayer then binds to the adjacent
   piece.
 
-### Limits (v1)
+### Limits (v1, interlayers)
 
 - The neighbours must be plain coherent films: not graded, no interface,
   not themselves interlayers.
@@ -169,7 +169,15 @@ nor a needle host. `MaterialPool` exposes the intervals and one native
 staged needles, A2 `ga-introspect`, A3 `evaluate_many` and the LM x0-floor
 fix from the `dev_ga` line.
 
-### Added
+The A1-A3 additions are a Rust-facing surface (a `navette-ga` consumer API;
+Python reaches the same work through the pipeline and design-config doors),
+and A2 sits behind the `ga-introspect` cargo feature, off by default: `staged`
+splits the macro-loop into `scan`, `insert`, `polish` and `cleanup` stages,
+`evaluate_many` scores a batch of stacks in order, and the feature adds
+per-target merit parts, the analytic thickness residual Jacobian and the merit
+gradient.
+
+### Added (material bounds)
 
 - `ThicknessBounds` (closed `[min_nm, max_nm]` interval) on
   `structure`, with validation, clamping and containment.
@@ -206,7 +214,7 @@ fix from the `dev_ga` line.
 - `LoadedProgram.material_bounds`: the materials section's intervals,
   filled on both load paths.
 
-### Changed
+### Changed (material bounds)
 
 - A needle seed outside its material interval is clamped to the nearest
   legal thickness before it is scored and inserted.
@@ -223,7 +231,7 @@ fix from the `dev_ga` line.
   The legal thicknesses are {0} plus `[min_nm, max_nm]`. Under the
   clamp-up policies the material minimum is the LM's floor.
 
-### Fixed
+### Fixed (material bounds)
 
 - `run_needle_cycles` no longer refuses its own insertion when a pool
   material's minimum is above the configured seed: the macro, rough-site
@@ -250,7 +258,7 @@ fix from the `dev_ga` line.
   used to abort on the next insertion with "no adjacent host that accepts
   it" (the broadband retarder smoke test on Linux CI).
 
-### Breaking (Rust)
+### Breaking (Rust, material bounds)
 
 - `ArrayMaterial` gained a `thickness_bounds` field. Python's
   `(label, nk)` material list keeps working with `None` bounds.

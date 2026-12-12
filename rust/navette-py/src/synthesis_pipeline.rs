@@ -1747,7 +1747,9 @@ impl PyNeedlePipeline {
     /// after each cycle; raising inside it aborts as `USER_ABORT`.
     /// Returns a dict: `termination`, `final_mf`, `final_layer_count`,
     /// `final_coating_thickness_nm`, `stagnation_detail`, `best_cycle`,
-    /// `phases`, and the final `stack` (`DesignStack`).
+    /// `returned_cycle`, `alternate` (the other polished design under
+    /// `return_both`, else `None`), `phases`, and the final `stack`
+    /// (`DesignStack`).
     #[pyo3(signature = (callback=None))]
     fn run(&mut self, py: Python<'_>, callback: Option<Py<PyAny>>) -> PyResult<Py<PyDict>> {
         let mut ctx = SmatrixContext {

@@ -86,7 +86,7 @@
       </div>
       <div class="wrap stats">
         <div><b>51</b><span>observables per solve: R, T, A, Ψ/Δ, Stokes, phase, GD/GDD</span></div>
-        <div><b>16</b><span>dispersion models, plus six EMA mixing rules that nest</span></div>
+        <div><b>19</b><span>dispersion models, plus six EMA mixing rules that nest</span></div>
         <div><b>0.16 ms</b><span>full observable mask, 40 λ × 3 θ, five layers</span></div>
         <div><b>7</b><span>least-squares backends for thickness refinement</span></div>
       </div>
@@ -208,7 +208,7 @@
               </span>
             </figcaption>
             <div id="disp-chart" class="chart-box"></div>
-            <p class="note">A material is a <code>model</code> name plus parameters. Sixteen models, among
+            <p class="note">A material is a <code>model</code> name plus parameters. Nineteen models, among
               them Sellmeier, Drude and Tauc–Lorentz (Kramers–Kronig consistent), compose through six
               effective-medium rules.</p>
           </figure>
@@ -243,12 +243,12 @@
               end by re-optimizing all thicknesses, and either can land in a worse local minimum, so a cycle
               can jump up before the next one recovers. Which step jumps, and in which cycle, depends on
               floating-point detail and differs between platforms. Synthesis runs at a 2 nm floor and ends
-              with its thinnest film at <span id="needle-thin">6.6</span> nm; a last pass re-optimizes with every
+              with its thinnest film at <span id="needle-thin">2.2</span> nm; a last pass re-optimizes with every
               film at <span id="needle-floor">10</span> nm or more (thinnest now
               <span id="needle-floor-thin">13.7</span> nm), and that design is the one in the spectrum and the stack.</p>
           </figure>
           <figure class="card">
-            <figcaption><span class="fig-title">The finished stack</span><span class="fig-sub" id="stack-sub">22 films · ambient on the left</span></figcaption>
+            <figcaption><span class="fig-title">The finished stack</span><span class="fig-sub" id="stack-sub">14 films · ambient on the left</span></figcaption>
             <div id="needle-stack" class="stack-viz"></div>
             <div class="stack-legend"><span><i class="hi"></i>HfO₂ n ≈ 2.0</span><span><i class="mid"></i>Al₂O₃ n ≈ 1.64</span><span><i class="lo"></i>SiO₂ n ≈ 1.46</span></div>
           </figure>

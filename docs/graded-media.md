@@ -28,6 +28,46 @@ index runs from `1 + δ/2` at the outer face to `1 − δ/2` at the substrate
 face. Up to 0.8.1 the sign was the opposite; states and programs written
 before schema v3 are negated on read.
 
+## Gradient interlayers: a gradient that belongs to two films
+
+An **interlayer** (`LayerType::Interlayer`, `layer_type = 3`) is the third
+kind of graded medium, and it has no material of its own: it sits between
+two plain films and runs from the one above it (ambient side, `f = 0`) to
+the one below it (substrate side, `f = 1`). Give the film `None` as its
+material and the flag, and the endpoints come from its neighbours:
+
+```python
+per_film_flags = {"G": {"interlayer": True}}     # FixedSpan 0 -> 1, Bruggeman
+per_film_flags = {"G": {"interlayer": {"ema": "MaxwellGarnett", "sublayers": 5}}}
+```
+
+The profile is the ordinary `GradientSpec` — kernel, profile mode, sublayer
+count — with the endpoint names left empty; naming a material that is not a
+neighbour is refused. A config document spells the same film as a
+`layer_type: 3` row. It is a gradient like the others, so it expands into
+sublayer rows too: its `sublayers` are what a solve pays for it.
+
+Its **width is not its own**. The stored value stays as authored; the
+expansion carves the emitted width out of both neighbours in proportion to
+their thicknesses — with `a`, `b` and `g` the rows are
+`a − g·a/(a+b)`, `g`, `b − g·b/(a+b)` — so the three never hold more than
+`a + b` and no row goes negative. One stored thicker than its neighbours
+together is cut down to their sum when the stack is built, with a warning,
+and the neighbours reach zero thickness but stay in the stack. Chains are
+resolved top-down in authored order; with group factors or thickness errors
+on, the cut reads the final **drawn** thicknesses, so the interlayer never
+exceeds its drawn neighbours.
+
+In synthesis the three rows are the free variables — they are exactly the
+stored values with `g ≤ a + b`, so the cut *is* the bound — the interlayer
+and its neighbours are never removed, `DesignStack.interlayers()` reports
+the stored split behind the current rows, and the type survives inverted
+blocks and multi-environment designs. Two limits bite before you use one:
+the neighbours must be **plain coherent films** (not graded, no `interface`
+slice, not another interlayer), and no needle goes in next to an
+interlayer — a needle may split a neighbour, and the interlayer then binds
+to the adjacent piece.
+
 ## Spans are authored; rows are solved
 
 This is the number that matters and the one that is easy to miss. A span

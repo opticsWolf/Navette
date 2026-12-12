@@ -46,12 +46,12 @@ regenerates it).
 <!-- target-matrix:end -->
 
 Every row but colour accepts every kind (`e`/`a`/`b`/`r`/`c`), `band`,
-point weights and `integral`; intensity rows take linear or log
-normalization, phase rows linear or phase. Colour is `Exact` and linear
-only (*Color demands*). Not available in synthesis (the engine computes
-them, the merit does not): differential phase in reflection (`PDrs`,
-`PDrp`), dispersion of the back elements, Stokes parameters of the back
-elements, and the `complex` transform.
+point weights and `integral`; intensity rows take linear, log or
+`absolute` normalization, phase rows linear or phase. Colour is `Exact`
+and linear only (*Color demands*). Not available in synthesis (the engine
+computes them, the merit does not): differential phase in reflection
+(`PDrs`, `PDrp`), dispersion of the back elements, Stokes parameters of
+the back elements, and the `complex` transform.
 
 1. Not computable when the exit medium absorbs over the demand's
    wavelengths: light coming from inside an absorbing half-space has no
