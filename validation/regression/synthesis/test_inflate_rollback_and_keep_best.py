@@ -74,6 +74,39 @@ def test_keep_best_restores_lowest_mf_when_inflate_diverges():
     assert ctx.evaluate_merit(res["stack"]) == pytest.approx(res["final_mf"], rel=1e-12)
 
 
+def test_keep_best_false_returns_last_cycle_on_the_same_search():
+    """keep_best=False returns the last design; the search is identical."""
+    layers, names, materials, tc = _problem()
+
+    def run(keep_best):
+        cfg = PipelineConfig(
+            max_macro_cycles=4,
+            needles_per_cycle=2,
+            enable_cleanup=True,
+            enable_inflate=True,
+            stagnation_window=5,
+            stagnation_divergence_count=3,
+            keep_best=keep_best,
+        )
+        assert f"keep_best={'true' if keep_best else 'false'}" in repr(cfg)
+        return run_needle(layers=layers, targets=tc, wavelengths=WL,
+                          materials=materials, pipeline_config=cfg,
+                          names=names, angles_deg=ANGS)
+
+    best, last = run(True), run(False)
+    # Same search: every phase record is identical.
+    assert best["phases"] == last["phases"]
+    assert best["termination"] == last["termination"]
+    # best_cycle is reported in both modes.
+    assert best["best_cycle"] == last["best_cycle"]
+    assert best["best_cycle"] < best["phases"][-1]["macro_cycle"]
+    # Only the returned design differs.
+    assert best["final_mf"] < last["final_mf"]
+    spec = build_merit_spec(tc)
+    ctx = SmatrixContext(spec, WL, angles_deg=ANGS)
+    assert ctx.evaluate_merit(last["stack"]) == pytest.approx(last["final_mf"], rel=1e-12)
+
+
 @pytest.mark.parametrize("enable_cleanup", [True, False])
 def test_inflate_rollback_discards_worsening_inflate_step(enable_cleanup):
     """With inflate_rollback=True, worsening inflate steps are discarded."""

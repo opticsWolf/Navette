@@ -557,6 +557,11 @@ class PipelineConfig:
     post-reoptimization merit exceeds the pre-inflate baseline
     (``mf_after_cleanup`` or ``mf_after_needle`` when cleanup is off),
     so the next macro-cycle starts from the pre-inflate stack.
+
+    ``keep_best=True`` (default) returns the design of the macro-cycle
+    with the lowest ``mf_end``; ``keep_best=False`` returns the last
+    cycle's design. The search is identical either way, and the result's
+    ``best_cycle`` is reported in both.
     """
 
     def __init__(
@@ -581,6 +586,7 @@ class PipelineConfig:
         stagnation_divergence_count: int = ...,
         thin_layer_policy: str = ...,
         inflate_rollback: bool = ...,
+        keep_best: bool = ...,
     ) -> None: ...
 
 class NeedleCycleConfig:

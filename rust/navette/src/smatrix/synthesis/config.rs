@@ -144,6 +144,12 @@ pub struct PipelineConfig {
     /// exceeds the pre-inflate baseline (`mf_cleanup.unwrap_or(mf_needle)`),
     /// starting the next macro-cycle from the pre-inflate stack.
     pub inflate_rollback: bool,
+    /// When `true` (default), the run returns the design of the macro-cycle
+    /// with the lowest `mf_end` instead of the last one. It never changes
+    /// the search: the swap happens after the loop, before the final
+    /// optimization. `false` returns the last cycle's design (the behaviour
+    /// before issue #6).
+    pub keep_best: bool,
 
     // -- stagnation --
     pub stagnation_window: usize,
@@ -171,6 +177,7 @@ impl Default for PipelineConfig {
             inflate_reference_wl: 550.0,
             inflate_max_layers: None,
             inflate_rollback: false,
+            keep_best: true,
             stagnation_window: 5,
             stagnation_gradient_tol: 1e-4,
             stagnation_oscillation_ratio: 0.75,
@@ -229,6 +236,7 @@ mod tests {
         assert_eq!(c.needles_per_cycle, 3);
         assert!(c.enable_cleanup && !c.enable_inflate);
         assert!(!c.inflate_rollback);
+        assert!(c.keep_best);
         assert!((c.inflate_addon_qwot - 2.0).abs() < 1e-12);
         assert!((c.inflate_reference_wl - 550.0).abs() < 1e-12);
         assert_eq!(c.stagnation_window, 5);

@@ -115,6 +115,11 @@ results are unchanged; the bit-exactness fingerprints do not move.
   step whose post-reoptimization merit exceeds the pre-inflate baseline
   (`mf_after_cleanup`, or `mf_after_needle` when cleanup is disabled) is
   discarded, restoring the pre-inflate stack for the next cycle.
+- **Added** `PipelineConfig.keep_best: bool = true` (Rust and Python). It
+  switches keep-best off: `keep_best=False` returns the last cycle's design,
+  as before. The search is identical either way (the swap happens after the
+  loop), so this only changes which design comes back; `best_cycle` is
+  reported in both modes, for comparing the two paths.
 - **Added** `PipelinePhaseResult.inflate_rolled_back` (`inflate_rolled_back`
   key in each Python phase dict): `true` when rollback discarded that cycle's
   inflate step, so a discarded inflate is not mistaken for inflate being off.

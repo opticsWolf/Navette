@@ -1218,6 +1218,10 @@ impl PyLmConfig {
 /// merit exceeds the pre-inflate baseline (`mf_after_cleanup` or
 /// `mf_after_needle` when cleanup is off), so the next cycle starts from
 /// the pre-inflate stack.
+///
+/// `keep_best=True` (default) returns the design of the cycle with the
+/// lowest `mf_end`; `keep_best=False` returns the last cycle's design. The
+/// search is the same either way; `best_cycle` is reported in both.
 #[derive(Clone)]
 pub struct PyPipelineConfig {
     inner: PipelineConfig,
@@ -1233,7 +1237,7 @@ impl PyPipelineConfig {
                         inflate_reference_wl=550.0, inflate_max_layers=None,
                         stagnation_window=5, stagnation_gradient_tol=1e-4,
                         stagnation_oscillation_ratio=0.75, stagnation_divergence_count=3,
-                        thin_layer_policy="remove", inflate_rollback=false))]
+                        thin_layer_policy="remove", inflate_rollback=false, keep_best=true))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         max_film_layers: usize,
@@ -1256,6 +1260,7 @@ impl PyPipelineConfig {
         stagnation_divergence_count: usize,
         thin_layer_policy: &str,
         inflate_rollback: bool,
+        keep_best: bool,
     ) -> PyResult<Self> {
         let policy = navette::smatrix::synthesis::config::ThinLayerPolicy::parse(thin_layer_policy)
             .map_err(PyValueError::new_err)?;
@@ -1277,6 +1282,7 @@ impl PyPipelineConfig {
                 inflate_reference_wl,
                 inflate_max_layers,
                 inflate_rollback,
+                keep_best,
                 stagnation_window,
                 stagnation_gradient_tol,
                 stagnation_oscillation_ratio,
@@ -1287,12 +1293,13 @@ impl PyPipelineConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, rollback={}, policy={:?})",
+            "PipelineConfig(cycles={}, needles_per_cycle={}, cleanup={}, inflate={}, rollback={}, keep_best={}, policy={:?})",
             self.inner.max_macro_cycles,
             self.inner.needles_per_cycle,
             self.inner.enable_cleanup,
             self.inner.enable_inflate,
             self.inner.inflate_rollback,
+            self.inner.keep_best,
             self.inner.thin_layer_policy,
         )
     }

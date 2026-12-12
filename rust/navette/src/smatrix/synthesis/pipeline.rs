@@ -73,8 +73,10 @@ pub struct PipelineResult {
     /// when it removed and capped nothing (B4).
     pub final_clamp_report: Option<ClampReport>,
     /// 1-based `macro_cycle` of the phase whose stack had the lowest
-    /// `mf_end` across completed macro-cycles (and was restored before
-    /// finalization), or `None` when no macro-cycle completed.
+    /// `mf_end` across completed macro-cycles, or `None` when no
+    /// macro-cycle completed. With `keep_best` (default) that stack was
+    /// restored before finalization; with `keep_best = false` it is only
+    /// reported and the last cycle's design is returned.
     pub best_cycle: Option<usize>,
 }
 
@@ -425,6 +427,7 @@ impl NeedlePipeline {
         let last_cycle = phases.last().map(|p| p.macro_cycle);
         let best_cycle = best.as_ref().map(|b| b.cycle);
         if let Some(b) = best
+            && self.cfg.keep_best
             && Some(b.cycle) != last_cycle
         {
             self.stack = b.stack;
@@ -1431,6 +1434,38 @@ mod tests {
             );
             assert!((p.stack.films()[0].d_nm - 5.0).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn keep_best_off_returns_the_last_cycle_on_the_same_search() {
+        let script = vec![10.0, 5.0, 20.0];
+        let run = |keep_best: bool| {
+            let mut p = pipeline(|c| {
+                c.enable_cleanup = false;
+                c.needles_per_cycle = 0;
+                c.max_macro_cycles = 3;
+                c.stagnation_window = usize::MAX;
+                c.keep_best = keep_best;
+            });
+            let mut ctx = ScriptedThicknessCtx {
+                script_nm: script.clone(),
+                idx: 0,
+            };
+            let res = p.run(&mut ctx, |_, _, _| Ok(())).unwrap();
+            let d = p.stack.films()[0].d_nm;
+            (res, d)
+        };
+        let (on, d_on) = run(true);
+        let (off, d_off) = run(false);
+        let mfs = |r: &PipelineResult| r.phases.iter().map(|ph| ph.mf_end).collect::<Vec<_>>();
+        // Same search either way; best_cycle is reported in both.
+        assert_eq!(mfs(&on), script);
+        assert_eq!(mfs(&off), script);
+        assert_eq!(on.best_cycle, Some(2));
+        assert_eq!(off.best_cycle, Some(2));
+        // Only the returned design differs.
+        assert!((on.final_mf - 5.0).abs() < 1e-12 && (d_on - 5.0).abs() < 1e-12);
+        assert!((off.final_mf - 20.0).abs() < 1e-12 && (d_off - 20.0).abs() < 1e-12);
     }
 
     #[test]
