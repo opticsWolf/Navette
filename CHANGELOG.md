@@ -5,9 +5,12 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
-## [0.12.0] - gradient interlayers, absolute tolerances, best-design retention
+## [0.11.0] - native A4 material bounds, gradient interlayers, absolute tolerances, best-design retention
 
-Three things land in 0.12.0. Gradient interlayers are a new layer type
+0.11.0 was never published on its own, so this release carries everything
+since 0.10.0. Native A4 material bounds, pins and insertion grammar are
+described in their own section further down, with the A1-A3 staged needle
+work. On top of them, three things land. Gradient interlayers are a new layer type
 between two films. `normalization_mode="absolute"` reads tolerances and
 bands as raw R/T/A, and a warning flags low-level curves whose linear
 normalization tightens their tolerances (PR 1 of the tolerance work; the
@@ -154,7 +157,7 @@ results are unchanged; the bit-exactness fingerprints do not move.
   cycle-1 design (final merit 29666 instead of 118755); its phases are
   bit-identical.
 
-## [0.11.0] - native A4 material bounds
+### Native A4 material bounds
 
 A4 moves per-material thickness bounds, pin semantics and insertion grammar
 into the engine. `MaterialDef` carries an optional `thickness_bounds`
