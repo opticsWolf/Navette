@@ -278,6 +278,160 @@ pub(crate) fn build_stack_fields_range_with_cos(
     )
 }
 
+/// Borrowed view over a coherent block's precomputed forward/backward fields.
+pub(crate) struct FieldsView<'a> {
+    pub s_left: &'a [S4],
+    pub s_right: &'a [S4],
+    pub s_right_top: &'a [S4],
+    pub n: &'a [Complex64],
+    pub cos: &'a [Complex64],
+    pub beta_nm: &'a [Complex64],
+    pub phase: &'a [Option<Complex64>],
+    pub ds: &'a [f64],
+    pub start: usize,
+    pub end: usize,
+}
+
+impl StackFields {
+    #[inline]
+    pub(crate) fn as_view(&self) -> FieldsView<'_> {
+        FieldsView {
+            s_left: &self.s_left,
+            s_right: &self.s_right,
+            s_right_top: &self.s_right_top,
+            n: &self.n,
+            cos: &self.cos,
+            beta_nm: &self.beta_nm,
+            phase: &self.phase,
+            ds: &self.ds,
+            start: self.start,
+            end: self.end,
+        }
+    }
+}
+
+/// Reusable per-thread scratch buffers for dual-polarization field sweeps
+/// (e.g., inside `deposit_row`), eliminating ~18 heap allocations per point.
+#[derive(Default)]
+pub(crate) struct FieldsScratch {
+    cos: Vec<Complex64>,
+    beta_nm: Vec<Complex64>,
+    phase: Vec<Option<Complex64>>,
+    s_left: Vec<S4>,
+    s_right: Vec<S4>,
+    s_right_top: Vec<S4>,
+    ifm: Vec<S4>,
+}
+
+impl FieldsScratch {
+    /// Build `(s, p)` fields for `[start_idx, end_idx]` into reusable buffers
+    /// and invoke `f(pol, &view)` for `pol = 0` (s) then `pol = 1` (p).
+    /// Arithmetic is bit-identical to [`build_stack_fields_range_dual`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_dual_fields(
+        &mut self,
+        start_idx: usize,
+        end_idx: usize,
+        n_slice: &[Complex64],
+        d_slice: &[f64],
+        rv_slice: &[f64],
+        rt_slice: &[i32],
+        lam: f64,
+        nsin_fi: Complex64,
+        mut f: impl FnMut(i32, &FieldsView<'_>),
+    ) {
+        assert!(start_idx < end_idx && end_idx < n_slice.len());
+        let two_pi_lam = 2.0 * PI / lam;
+        let nl = n_slice.len();
+
+        self.cos.clear();
+        self.cos
+            .extend(n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)));
+
+        self.beta_nm.clear();
+        self.beta_nm
+            .extend(n_slice.iter().zip(self.cos.iter()).map(|(&n, &c)| {
+                let mut b = two_pi_lam * n * c;
+                if b.im < 0.0 {
+                    b = cplx(b.re, -b.im);
+                }
+                b
+            }));
+
+        self.phase.clear();
+        self.phase.resize(nl, None);
+        for i in start_idx + 1..end_idx {
+            if d_slice[i] > 1e-12 {
+                self.phase[i] = Some(cexp_fast(cplx(0.0, 1.0) * self.beta_nm[i] * d_slice[i]));
+            }
+        }
+
+        let id = (
+            cplx(0.0, 0.0),
+            cplx(1.0, 0.0),
+            cplx(1.0, 0.0),
+            cplx(0.0, 0.0),
+        );
+
+        for (pol, is_s) in [(0i32, true), (1i32, false)] {
+            self.s_left.clear();
+            self.s_left.resize(nl, id);
+            self.s_right.clear();
+            self.s_right.resize(nl, id);
+            self.s_right_top.clear();
+            self.s_right_top.resize(nl, id);
+            self.ifm.clear();
+            self.ifm.resize(nl, id);
+
+            for i in start_idx..end_idx {
+                self.ifm[i] = interface_matrix(
+                    i,
+                    n_slice,
+                    &self.cos,
+                    rv_slice,
+                    rt_slice,
+                    two_pi_lam,
+                    is_s,
+                );
+            }
+
+            for i in start_idx..end_idx {
+                let mut sg = self.s_left[i];
+                if let Some(pp) = self.phase[i] {
+                    sg = star(sg, prop(pp));
+                }
+                sg = star(sg, self.ifm[i]);
+                self.s_left[i + 1] = sg;
+            }
+            for i in (start_idx..end_idx).rev() {
+                let mut sg = self.s_right[i + 1];
+                if i + 1 < end_idx
+                    && let Some(pp) = self.phase[i + 1]
+                {
+                    sg = star(prop(pp), sg);
+                    self.s_right_top[i + 1] = sg;
+                }
+                sg = star(self.ifm[i], sg);
+                self.s_right[i] = sg;
+            }
+
+            let view = FieldsView {
+                s_left: &self.s_left,
+                s_right: &self.s_right,
+                s_right_top: &self.s_right_top,
+                n: n_slice,
+                cos: &self.cos,
+                beta_nm: &self.beta_nm,
+                phase: &self.phase,
+                ds: d_slice,
+                start: start_idx,
+                end: end_idx,
+            };
+            f(pol, &view);
+        }
+    }
+}
+
 /// [`build_stack_fields_range`] for both polarizations, `(s, p)`. The
 /// polarization-independent part (cos θ, β, the layer propagators) is
 /// computed once; each field set is the one the single-polarization build
@@ -663,6 +817,15 @@ pub fn needle_slopes4_ddz(
 /// 3 (∂r_back) for back-incidence demands. The polarization is the one
 /// `fields` was built for.
 pub(crate) fn thickness_slopes_ddz(fields: &StackFields, j: usize, lam: f64) -> [Complex64; 2] {
+    thickness_slopes_ddz_view(&fields.as_view(), j, lam)
+}
+
+#[inline]
+pub(crate) fn thickness_slopes_ddz_view(
+    fields: &FieldsView<'_>,
+    j: usize,
+    lam: f64,
+) -> [Complex64; 2] {
     let [dr, _, dt, _] = thickness_slopes_inner::<false>(fields, j, lam);
     [dr, dt]
 }
@@ -671,6 +834,15 @@ pub(crate) fn thickness_slopes_ddz(fields: &StackFields, j: usize, lam: f64) -> 
 /// layer `j`, in the S-matrix order of [`needle_slopes4_ddz`]. Channels 0
 /// and 2 are bitwise those of [`thickness_slopes_ddz`].
 pub(crate) fn thickness_slopes4_ddz(fields: &StackFields, j: usize, lam: f64) -> [Complex64; 4] {
+    thickness_slopes_inner::<true>(&fields.as_view(), j, lam)
+}
+
+#[inline]
+pub(crate) fn thickness_slopes4_ddz_view(
+    fields: &FieldsView<'_>,
+    j: usize,
+    lam: f64,
+) -> [Complex64; 4] {
     thickness_slopes_inner::<true>(fields, j, lam)
 }
 
@@ -678,7 +850,7 @@ pub(crate) fn thickness_slopes4_ddz(fields: &StackFields, j: usize, lam: f64) ->
 /// compiles their products out.
 #[inline(always)]
 fn thickness_slopes_inner<const BACK: bool>(
-    fields: &StackFields,
+    fields: &FieldsView<'_>,
     j: usize,
     lam: f64,
 ) -> [Complex64; 4] {
@@ -1570,13 +1742,17 @@ pub fn block_intensities(fields: &StackFields, pol: i32) -> [f64; 4] {
 /// half-spaces (clamped exactly like func_3); boundary media are
 /// needle-invariant, so these are constants under δ.
 pub fn block_flux_factors(fields: &StackFields, pol: i32) -> [f64; 4] {
+    block_flux_factors_view(&fields.as_view(), pol)
+}
+
+pub(crate) fn block_flux_factors_view(fields: &FieldsView<'_>, pol: i32) -> [f64; 4] {
     const EPS_COS: f64 = 1e-12;
     let is_s = pol == 0;
     let adm = |n: Complex64, cos: Complex64| -> Complex64 {
         if is_s {
             n * cos
         } else {
-            let c = if cos.norm() < EPS_COS {
+            let c = if cos.re.abs() < EPS_COS && cos.im.abs() < EPS_COS && cos.norm() < EPS_COS {
                 cplx(EPS_COS, 0.0)
             } else {
                 cos

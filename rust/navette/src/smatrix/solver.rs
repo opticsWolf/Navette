@@ -36,30 +36,35 @@ const RECIP_PAR_THRESHOLD: usize = 4096;
 /// Run a point sweep with enough layer work per task to amortize dispatch.
 /// A caller already in Rayon keeps its pool, including when parallelizing
 /// over independent stacks. Both branches traverse the same indexed grid.
+pub(crate) fn solve_grid_min_len(points: usize, layers: usize) -> Option<usize> {
+    const SERIAL_WORK: usize = 512;
+    const WORK_PER_TASK: usize = 96;
+
+    let work = points.saturating_mul(layers);
+    if work < SERIAL_WORK || points <= 1 {
+        return None;
+    }
+    let threads = rayon::current_num_threads();
+    if threads == 1 {
+        return None;
+    }
+    Some(
+        WORK_PER_TASK
+            .div_ceil(layers)
+            .min((points / threads / 2).max(1)),
+    )
+}
+
 pub(crate) fn with_solve_grid<R: Send>(
     points: usize,
     layers: usize,
     serial: impl FnOnce() -> R,
     parallel: impl FnOnce(usize) -> R + Send,
 ) -> R {
-    const SERIAL_WORK: usize = 512;
-    const WORK_PER_TASK: usize = 96;
-
-    let work = points.saturating_mul(layers);
-    if work < SERIAL_WORK || points <= 1 {
-        return serial();
+    match solve_grid_min_len(points, layers) {
+        None => serial(),
+        Some(min_len) => parallel(min_len),
     }
-    let threads = rayon::current_num_threads();
-    if threads == 1 {
-        return serial();
-    }
-    // Keep at least two batches per worker when the grid can supply them.
-    // A hard work floor can leave half of a wide pool stealing from too
-    // few batches, which is slower than finer splitting on small grids.
-    let min_len = WORK_PER_TASK
-        .div_ceil(layers)
-        .min((points / threads / 2).max(1));
-    parallel(min_len)
 }
 
 pub(crate) fn collect_solve_points<T: Send>(

@@ -25,11 +25,11 @@ use crate::lsq::lm::{JacobianMode, LmConfig, NoJacobian};
 use crate::lsq::pool::in_lm_pool;
 use crate::smatrix::coherent_block::{BlockResult, solve_coherent_block_fields_dual};
 use crate::smatrix::needle_operator::{
-    CascadeTrack, block_flux_factors, block_intensities, build_stack_fields_range_dual,
-    cascade_step, partition_blocks, spacer_tau, star_real, thickness_slopes_ddz,
-    thickness_slopes4_ddz,
+    CascadeTrack, FieldsScratch, block_flux_factors, block_flux_factors_view, block_intensities,
+    build_stack_fields_range_dual, cascade_step, partition_blocks, spacer_tau, star_real,
+    thickness_slopes_ddz_view, thickness_slopes4_ddz, thickness_slopes4_ddz_view,
 };
-use crate::smatrix::solver::{collect_solve_points, with_solve_grid};
+use crate::smatrix::solver::{collect_solve_points, solve_grid_min_len};
 use crate::smatrix::synthesis::config::ThinLayerPolicy;
 use crate::smatrix::synthesis::context::DesignContext;
 use crate::smatrix::synthesis::environments::CompiledEnvironments;
@@ -345,32 +345,52 @@ impl SmatrixContext {
         } else {
             // Both paths use the same point kernel. Only analytic thickness
             // refinement needs the separate deposit rows.
-            let point_with_deposits = |k| {
-                let (pt, n_slice, lam, nsin_fi) = point(k);
-                let dep = match &partition {
-                    None => deposit_row(
-                        n_slice, &sa, start, end, lam, nsin_fi, par_films, n_par, with_phase,
-                        with_back,
-                    ),
-                    Some((blocks, spacers)) => deposit_row_cascade(
-                        n_slice, &sa, blocks, spacers, lam, nsin_fi, par_films, n_par, with_back,
-                    ),
-                };
-                (pt, dep)
+            let n_ch = if with_back {
+                ALL_SLOTS
+            } else if with_phase {
+                BACK_SLOT
+            } else {
+                4
             };
-            let (pts, rows): (Vec<_>, Vec<_>) = with_solve_grid(
-                na * nw,
-                nl,
-                || (0..na * nw).map(point_with_deposits).unzip(),
-                |min_len| {
-                    (0..na * nw)
-                        .into_par_iter()
-                        .with_min_len(min_len)
-                        .map(point_with_deposits)
-                        .unzip()
-                },
-            );
-            (pts, Some(CurveDeposits::from_point_rows(rows, n_par)?))
+            let stride = n_ch * n_par;
+            let n_pts = na * nw;
+            let mut flat_rows = vec![0.0f64; n_pts * stride];
+            let point_with_deposits = |scratch: &mut FieldsScratch, k: usize, row: &mut [f64]| {
+                let (pt, n_slice, lam, nsin_fi) = point(k);
+                match &partition {
+                    None => deposit_row_into(
+                        scratch, n_slice, &sa, start, end, lam, nsin_fi, par_films, n_par,
+                        with_phase, with_back, row,
+                    ),
+                    Some((blocks, spacers)) => deposit_row_cascade_into(
+                        n_slice, &sa, blocks, spacers, lam, nsin_fi, par_films, n_par, with_back,
+                        row,
+                    ),
+                }
+                pt
+            };
+            let pts: Vec<Pt> = match solve_grid_min_len(n_pts, nl) {
+                None => {
+                    let mut scratch = FieldsScratch::default();
+                    flat_rows
+                        .chunks_mut(stride)
+                        .enumerate()
+                        .map(|(k, row)| point_with_deposits(&mut scratch, k, row))
+                        .collect()
+                }
+                Some(min_len) => flat_rows
+                    .par_chunks_mut(stride)
+                    .enumerate()
+                    .with_min_len(min_len)
+                    .map_init(FieldsScratch::default, |scratch, (k, row)| {
+                        point_with_deposits(scratch, k, row)
+                    })
+                    .collect(),
+            };
+            (
+                pts,
+                Some(CurveDeposits::from_flat_rows(&flat_rows, n_pts, n_ch, n_par)),
+            )
         };
 
         // Intensity of one curve at one point. Front: `.4` = |r_f|², `.6` =
@@ -570,7 +590,8 @@ fn solve_cascade_dual(
 /// block's two half-spaces, so they are constant under a film thickness
 /// and ride outside the derivative.
 #[allow(clippy::too_many_arguments)]
-fn deposit_row(
+fn deposit_row_into(
+    scratch: &mut FieldsScratch,
     n_slice: &[Complex64],
     sa: &SolverArrays<impl Sized>,
     start: usize,
@@ -581,17 +602,10 @@ fn deposit_row(
     n_par: usize,
     with_phase: bool,
     with_back: bool,
-) -> Vec<f64> {
+    row: &mut [f64],
+) {
     let with_phase = with_phase || with_back;
-    let n_ch = if with_back {
-        ALL_SLOTS
-    } else if with_phase {
-        BACK_SLOT
-    } else {
-        4
-    };
-    let mut row = vec![0.0f64; n_ch * n_par];
-    let (fields_s, fields_p) = build_stack_fields_range_dual(
+    scratch.with_dual_fields(
         start,
         end,
         n_slice,
@@ -600,42 +614,41 @@ fn deposit_row(
         &sa.rough_types,
         lam,
         nsin_fi,
-    );
-    for (pol, fields) in [(0i32, &fields_s), (1i32, &fields_p)] {
-        let pi = pol as usize;
-        let m = fields.s_left[fields.end];
-        let flux = block_flux_factors(fields, pol);
-        let f_fwd = flux[2];
-        let r_conj = m.0.conj();
-        let t_conj = m.2.conj();
-        for (kp, &fi) in par_films.iter().enumerate() {
-            // Film `fi` is solver slot `fi + 1` (ambient occupies slot 0).
-            let j = fi + 1;
-            let [dr, dt] = if with_back {
-                let [dr, dtb, dt, drb] = thickness_slopes4_ddz(fields, j, lam);
-                let b = BACK_SLOT;
-                row[(b + pi) * n_par + kp] = 2.0 * (m.3.conj() * drb).re;
-                row[(b + 2 + pi) * n_par + kp] = 2.0 * flux[1] * (m.1.conj() * dtb).re;
-                row[(b + 4 + 2 * pi) * n_par + kp] = drb.re;
-                row[(b + 5 + 2 * pi) * n_par + kp] = drb.im;
-                row[(b + 8 + 2 * pi) * n_par + kp] = dtb.re;
-                row[(b + 9 + 2 * pi) * n_par + kp] = dtb.im;
-                [dr, dt]
-            } else {
-                thickness_slopes_ddz(fields, j, lam)
-            };
-            // d|z|²/dd = 2·Re(conj(z)·dz/dd).
-            row[pi * n_par + kp] = 2.0 * (r_conj * dr).re;
-            row[(2 + pi) * n_par + kp] = 2.0 * f_fwd * (t_conj * dt).re;
-            if with_phase {
-                row[(4 + 2 * pi) * n_par + kp] = dt.re;
-                row[(5 + 2 * pi) * n_par + kp] = dt.im;
-                row[(8 + 2 * pi) * n_par + kp] = dr.re;
-                row[(9 + 2 * pi) * n_par + kp] = dr.im;
+        |pol, fields| {
+            let pi = pol as usize;
+            let m = fields.s_left[fields.end];
+            let flux = block_flux_factors_view(fields, pol);
+            let f_fwd = flux[2];
+            let r_conj = m.0.conj();
+            let t_conj = m.2.conj();
+            for (kp, &fi) in par_films.iter().enumerate() {
+                // Film `fi` is solver slot `fi + 1` (ambient occupies slot 0).
+                let j = fi + 1;
+                let [dr, dt] = if with_back {
+                    let [dr, dtb, dt, drb] = thickness_slopes4_ddz_view(fields, j, lam);
+                    let b = BACK_SLOT;
+                    row[(b + pi) * n_par + kp] = 2.0 * (m.3.conj() * drb).re;
+                    row[(b + 2 + pi) * n_par + kp] = 2.0 * flux[1] * (m.1.conj() * dtb).re;
+                    row[(b + 4 + 2 * pi) * n_par + kp] = drb.re;
+                    row[(b + 5 + 2 * pi) * n_par + kp] = drb.im;
+                    row[(b + 8 + 2 * pi) * n_par + kp] = dtb.re;
+                    row[(b + 9 + 2 * pi) * n_par + kp] = dtb.im;
+                    [dr, dt]
+                } else {
+                    thickness_slopes_ddz_view(fields, j, lam)
+                };
+                // d|z|²/dd = 2·Re(conj(z)·dz/dd).
+                row[pi * n_par + kp] = 2.0 * (r_conj * dr).re;
+                row[(2 + pi) * n_par + kp] = 2.0 * f_fwd * (t_conj * dt).re;
+                if with_phase {
+                    row[(4 + 2 * pi) * n_par + kp] = dt.re;
+                    row[(5 + 2 * pi) * n_par + kp] = dt.im;
+                    row[(8 + 2 * pi) * n_par + kp] = dr.re;
+                    row[(9 + 2 * pi) * n_par + kp] = dr.im;
+                }
             }
-        }
-    }
-    row
+        },
+    );
 }
 
 /// [`deposit_row`] through an incoherent cascade (W6): ∂ of the cascade
@@ -652,7 +665,7 @@ fn deposit_row(
 /// weights the needle scan reads. Spacer attenuations do not depend on
 /// a film thickness (the plate is never a parameter).
 #[allow(clippy::too_many_arguments)]
-fn deposit_row_cascade(
+fn deposit_row_cascade_into(
     n_slice: &[Complex64],
     sa: &SolverArrays<Complex64>,
     blocks: &[(usize, usize)],
@@ -662,9 +675,8 @@ fn deposit_row_cascade(
     par_films: &[usize],
     n_par: usize,
     with_back: bool,
-) -> Vec<f64> {
-    let n_ch = if with_back { ALL_SLOTS } else { 4 };
-    let mut row = vec![0.0f64; n_ch * n_par];
+    row: &mut [f64],
+) {
     let fields: Vec<_> = blocks
         .iter()
         .map(|&(bs, be)| {
@@ -720,7 +732,6 @@ fn deposit_row_cascade(
             }
         }
     }
-    row
 }
 
 impl DesignContext for SmatrixContext {
@@ -1098,7 +1109,7 @@ impl SmatrixContext {
             envs.sync(stack)?;
         }
 
-        self.evaluate_merit(stack).map(|mf| (mf, Some(res)))
+        in_lm_pool(work, || self.evaluate_merit(stack)).map(|mf| (mf, Some(res)))
     }
 }
 

@@ -149,6 +149,29 @@ impl CurveDeposits {
         })
     }
 
+    /// Build from a flat row-major buffer `[point * n_ch * n_par + channel * n_par + par]`.
+    pub(crate) fn from_flat_rows(
+        flat: &[f64],
+        n_points: usize,
+        n_ch: usize,
+        n_par: usize,
+    ) -> Self {
+        let stride = n_ch * n_par;
+        debug_assert_eq!(flat.len(), n_points * stride);
+        let mut data = vec![vec![0.0; n_points * n_par]; n_ch];
+        for (p, row) in flat.chunks_exact(stride).enumerate() {
+            for (c, block) in data.iter_mut().enumerate() {
+                block[p * n_par..(p + 1) * n_par]
+                    .copy_from_slice(&row[c * n_par..(c + 1) * n_par]);
+            }
+        }
+        CurveDeposits {
+            n_points,
+            n_par,
+            data,
+        }
+    }
+
     pub fn n_points(&self) -> usize {
         self.n_points
     }
