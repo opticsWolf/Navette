@@ -365,8 +365,8 @@ impl PyMeritSpec {
         warn_scalar_reference(py, self, &sim.inner)?;
         let mut out = Vec::new();
         self.inner
-            .residuals(&sim.inner, &mut out)
-            .map_err(|id| PyValueError::new_err(format!("missing curve for demand {id:?}")))?;
+            .residuals_with_diagnostics(&sim.inner, &mut out)
+            .map_err(PyValueError::new_err)?;
         Ok(PyArray::from_vec(py, out).unbind())
     }
 

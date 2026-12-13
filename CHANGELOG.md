@@ -12,6 +12,10 @@ All notable changes to Navette are recorded here. Work items reference
 - `Solver::new_with_cos` in Rust and the optional `cos_theta=` argument
   on Python's `core_engine` and `needle_engine` accept an incidence cosine
   alongside the sine to preserve precision near grazing incidence.
+- Color targets now support per-channel tolerances and ignored channels,
+  the CIE 1976 `uv76` quantity, `DeltaUV` and `DeltaAB`, scalar
+  tolerances for named distances, and the `kL`, `kC` and `kH`
+  factors for `DeltaE2000`.
 
 ### Breaking
 

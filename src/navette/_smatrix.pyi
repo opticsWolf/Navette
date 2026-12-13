@@ -415,7 +415,16 @@ class WeightProfile:
     def evaluate(self, x: FloatArray) -> FloatArray: ...
     def to_json(self) -> str: ...
 
-def compile_merit_spec(request_json: str) -> MeritSpec: ...
+def compile_merit_spec(request_json: str) -> MeritSpec:
+    """Compile TargetSet JSON, including color demands.
+
+    Color Channels accept `tolerances` as a positive scalar or an array of
+    positive scales with null for ignored channels. Named distances accept
+    a scalar `tolerance`. DeltaE2000 also accepts `kL`, `kC`, and `kH`.
+    `uv76` takes a [u′, v′] reference and supports Channels and DeltaUV.
+    DeltaAB, DeltaE76, and DeltaE2000 accept Lab and LCh.
+    """
+    ...
 def reference_rotation(
     wavelengths: FloatArray,
     n_inc: float | FloatArray = ...,

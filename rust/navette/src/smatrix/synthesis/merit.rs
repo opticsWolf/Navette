@@ -1436,7 +1436,8 @@ impl MeritSpec {
         for (e, sim) in sims.iter().enumerate() {
             for k in 0..self.keys.len() {
                 buf.clear();
-                self.residuals_into(sim, k, e as u32, &mut buf)?;
+                self.residuals_into(sim, k, e as u32, &mut buf)
+                    .map_err(|error| error.curve)?;
                 total += buf.iter().map(|r| r * r).sum::<f64>();
             }
         }
@@ -1488,6 +1489,24 @@ impl MeritSpec {
         self.residuals_multi(std::slice::from_ref(sim), out)
     }
 
+    /// Like [`Self::residuals`], with the cause of an invalid color evaluation.
+    pub fn residuals_with_diagnostics(
+        &self,
+        sim: &SimCurves,
+        out: &mut Vec<f64>,
+    ) -> Result<(), String> {
+        self.collect_residuals(std::slice::from_ref(sim), out)
+            .map_err(
+                |ResidualError {
+                     curve,
+                     color_reason,
+                 }| match color_reason {
+                    Some(reason) => format!("color demand {curve:?}: {reason}"),
+                    None => format!("missing curve for demand {curve:?}"),
+                },
+            )
+    }
+
     /// F2.2: the joint residual vector over K environments.
     ///
     /// Component order is **environment-major, insertion-minor**: every
@@ -1504,6 +1523,15 @@ impl MeritSpec {
     /// As `merit_multi`: malformed reference rows, or `sims.len()` not
     /// equal to `n_envs()`.
     pub fn residuals_multi(&self, sims: &[SimCurves], out: &mut Vec<f64>) -> Result<(), CurveId> {
+        self.collect_residuals(sims, out)
+            .map_err(|error| error.curve)
+    }
+
+    fn collect_residuals(
+        &self,
+        sims: &[SimCurves],
+        out: &mut Vec<f64>,
+    ) -> Result<(), ResidualError> {
         self.check_sims(sims, "residuals_multi");
         out.clear();
         out.reserve(self.n_residuals());
@@ -1554,7 +1582,7 @@ impl MeritSpec {
         key_idx: usize,
         env: u32,
         out: &mut Vec<f64>,
-    ) -> Result<(), CurveId> {
+    ) -> Result<(), ResidualError> {
         let key = &self.keys[key_idx];
         let ang_row = sim.angle_row(key.angle);
         let sim_wl: &[f64] = &sim.wavelengths;
@@ -1865,11 +1893,11 @@ impl MeritSpec {
     /// parity with pointwise missing-curve handling). An empty table/sim
     /// overlap likewise errors instead of skipping: a color demand that
     /// sees nothing is a spec bug, never a silent zero.
-    fn color_residual_into(&self, sim: &SimCurves, d: &ColorDemand) -> Result<f64, CurveId> {
+    fn color_residual_into(&self, sim: &SimCurves, d: &ColorDemand) -> Result<f64, ResidualError> {
         let key = &self.keys[d.key_idx as usize];
         // Compile refused back curves; the kernel never sees them.
         if key.curve.is_back() {
-            return Err(key.curve);
+            return Err(key.curve.into());
         }
         let ang_row = sim.angle_row(key.angle);
         let n_wav = sim.wavelengths.len();
@@ -1879,7 +1907,24 @@ impl MeritSpec {
             .ok_or(key.curve)?;
         eval_color(d, sim_row, &sim.wavelengths)
             .map(|(r, _)| r)
-            .map_err(|_| key.curve)
+            .map_err(|color_reason| ResidualError {
+                curve: key.curve,
+                color_reason: Some(color_reason),
+            })
+    }
+}
+
+struct ResidualError {
+    curve: CurveId,
+    color_reason: Option<String>,
+}
+
+impl From<CurveId> for ResidualError {
+    fn from(curve: CurveId) -> Self {
+        Self {
+            curve,
+            color_reason: None,
+        }
     }
 }
 

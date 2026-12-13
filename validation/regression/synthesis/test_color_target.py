@@ -39,6 +39,39 @@ def test_construction_refusals_mirror_native():
   ColorTarget(quantity="XyY", reference=(0.3, 0.3, 0.5), distance="Channels")
 
 
+@pytest.mark.parametrize("kwargs,message", [
+    (dict(distance="DeltaUV"), "needs quantity 'uv76'"),
+    (dict(quantity="uv76", reference=[0.2, 0.5], distance="DeltaAB"), "needs quantity 'Lab' or 'LCh'"),
+    (dict(quantity="uv76", reference=[0.2, 0.5]), "takes 'DeltaUV' or 'Channels'"),
+    (dict(quantity="uv76", distance="DeltaUV"), "pair reference"),
+    (dict(distance="Channels", tolerances=(1.0, 2.0)), "3 channel"),
+    (dict(quantity="Y", reference=0.5, distance="Channels", tolerances=(1.0, 2.0)), "1 channel"),
+    (dict(distance="Channels", tolerances=(None, None, None)), "at least one"),
+    (dict(distance="Channels", tolerances=0.0), r"tolerances.*finite and > 0"),
+    (dict(distance="Channels", tolerances=[1.0, -1.0, None]), r"tolerances.*finite and > 0"),
+    (dict(distance="Channels", tolerances=[1.0, float("inf"), None]), r"tolerances.*finite and > 0"),
+    (dict(distance="Channels", tolerance=1.0), "requires a named distance"),
+    (dict(tolerances=[1.0, None, 1.0]), "use scalar 'tolerance'"),
+    (dict(tolerance=-1.0), r"tolerance.*finite and > 0"),
+    (dict(tolerance=float("nan")), r"tolerance.*finite and > 0"),
+    (dict(kL=0.0), r"kL.*finite and > 0"),
+    (dict(kC=float("inf")), r"kC.*finite and > 0"),
+    (dict(distance="DeltaE76", kH=1.1), "requires 'DeltaE2000'"),
+])
+def test_color_metric_options_refuse_invalid_values(kwargs, message):
+  with pytest.raises(ValueError, match=message):
+    ColorTarget(**kwargs)
+
+
+def test_metric_options_dump_uses_null_for_ignored_channels_and_omits_defaults():
+  target = ColorTarget(distance="Channels", tolerances=(1.0, 0.05, None))
+  assert json.loads(json.dumps(target._dump()))["tolerances"] == [1.0, 0.05, None]
+  assert ColorTarget(kL=1e6, tolerance=0.5)._dump()["kL"] == 1e6
+  assert ColorTarget(kL=1e6, tolerance=0.5)._dump()["tolerance"] == 0.5
+  assert not {"tolerances", "tolerance", "kL", "kC", "kH"} & ColorTarget()._dump().keys()
+  ColorTarget(tolerances=[1.0, 1.0, 1.0])
+
+
 def test_dump_passes_names_through():
   # Deviation from the D6 draft (recorded in the plan): _dump does NOT
   # bake 471-point tables into every document — names ride through and the

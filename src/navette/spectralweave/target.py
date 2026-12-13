@@ -9,6 +9,8 @@ Optimized Python Wrapper over `spectralweave` Rust extension for Targets.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
+from math import isfinite
+from numbers import Real
 from typing import Literal, Union
 
 import json as _json
@@ -310,8 +312,8 @@ class AngularTarget:
         _validate(_json.dumps({"spectral": [], "angular": [self._dump()]}))
 
 ColorQuantity = Literal["Lab", "XyY", "LCh", "Oklab", "Y", "DomWl", "sRGB", "Luv", "XYZ",
-                             "Din99", "White", "Yellow"]
-ColorDistance = Literal["DeltaE2000", "DeltaE76", "Channels"]
+                        "Din99", "White", "Yellow", "uv76"]
+ColorDistance = Literal["DeltaE2000", "DeltaE76", "Channels", "DeltaUV", "DeltaAB"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -319,24 +321,28 @@ class ColorTarget:
     """One colorimetric demand: front R/T intensity curve at fixed angle,
     integrated against an illuminant x observer pair.
 
-    Defaults are D65 + 1931 2 deg; every field is overridable. ``reference``
-    is a triple (e.g. Lab ``(62, 18, -34)``) — or a scalar for quantity
-    ``"Y"`` (P2); mismatched shapes are refused natively. ``illuminant`` /
-    ``observer`` are ``"D65"`` / ``"1931_2deg"`` or explicit table dicts
-    (``{"wavelengths", "values"}`` / ``{"wavelengths", "xyz"}``);
-    unknown names are refused natively (no registry to drift).
-    Lab white point is always the demand illuminant's own white.
-    Limits (all refused natively with named messages): front R/T curves
-    only (no back, no absorption/phase curves), kind ``"Exact"`` only,
-    ``"linear"`` only; quantities Lab|XyY|LCh|Oklab|Y|DomWl|sRGB|Luv|XYZ|
-    Din99|White|Yellow — DeltaE2000|DeltaE76 in Lab|LCh only (everything
-    else takes Channels; Y|Yellow are scalar Channels; DomWl|White are
-    [2]-pair Channels: (nm, purity) | (whiteness, tint)). ``reference``
-    is a triple, a scalar for ``"Y"``|``"Yellow"``, or a pair for
-    ``"DomWl"``|``"White"``. Channels tolerances are unit and fixed
-    (no per-channel tol in v1) — see
-    ``docs/spectralweave-target-kinds.md`` for the effective weighting
-    this implies per quantity (notably DomWl purity).
+    The default illuminant and observer are D65 and CIE 1931 2 degrees.
+    Explicit tables use ``{"wavelengths", "values"}`` for the illuminant
+    and ``{"wavelengths", "xyz"}`` for the observer. Lab uses the demand
+    illuminant's white point. Color demands take front R/T intensity,
+    kind ``"Exact"``, and transform ``"linear"``.
+
+    ``reference`` is a scalar for ``Y`` and ``Yellow``, a pair for
+    ``DomWl`` (nm, purity), ``White`` (whiteness, tint) and ``uv76``
+    (CIE 1976 u′, v′), and a triple for the other quantities.
+    ``Channels`` accepts ``tolerances`` as one value broadcast to all
+    channels or one value per channel. Values must be finite and positive.
+    A ``None`` entry ignores that channel. At least one channel must
+    remain active, and omitted tolerances default to 1.
+
+    ``DeltaUV`` measures Euclidean distance in ``uv76`` and is
+    invariant to brightness scaling. ``DeltaAB`` compares Lab a*, b*
+    directly (including when the reference is LCh). Lab chroma can still
+    vary with lightness. ``DeltaE76`` and ``DeltaE2000`` also take Lab
+    or LCh. Each named distance accepts a positive finite scalar
+    ``tolerance`` (default 1). In ``DeltaE2000``, ``kL``, ``kC``
+    and ``kH`` independently scale the lightness, chroma and hue terms
+    (positive finite values, each defaulting to 1).
     Oklab references are D65-Oklab (non-D65 demands Bradford-adapt first;
     in-tree D65 white carries a pre-existing ~1e-4 b offset — systematic,
     far below demand relevance). LCh hue wraps before scaling; near-neutral
@@ -352,15 +358,14 @@ class ColorTarget:
     (Ru is the Rs/Rp mean); s/p demands ride their shared bucket, same
     convention as pointwise targets — see
     ``docs/plans/color_targets_optionB_plan.md`` D5.
-    All checks run natively, once, via validate_targets (single validator,
-    no duplication) — shaping here is normalization only.
+    The native validator checks metric compatibility and tolerance shapes.
     """
     curve:        str = "Ru"
     illuminant:   Union[str, dict] = "D65"
     observer:     Union[str, dict] = "1931_2deg"
-    quantity:     str = "Lab"
+    quantity:     ColorQuantity = "Lab"
     reference:    Union[tuple, list, float] = (62.0, 18.0, -34.0)
-    distance:     str = "DeltaE2000"
+    distance:     ColorDistance = "DeltaE2000"
     weight:       float = 1.0
     kind:         str = "Exact"
     transform:    str = "linear"
@@ -373,6 +378,12 @@ class ColorTarget:
     #: the native layer converts.
     angle_deg:    Union[float, None] = field(default=None, kw_only=True)
     angle_rad:    Union[float, None] = field(default=None, kw_only=True)
+    tolerances: float | tuple[float | None, ...] | list[float | None] | np.ndarray | None = field(
+        default=None, kw_only=True)
+    tolerance: float | None = field(default=None, kw_only=True)
+    kL: float = field(default=1.0, kw_only=True)
+    kC: float = field(default=1.0, kw_only=True)
+    kH: float = field(default=1.0, kw_only=True)
 
     def _dump(self) -> dict:
         return {
@@ -388,12 +399,43 @@ class ColorTarget:
             "kind": str(self.kind), "transform": str(self.transform),
             "wavelength_range": _dump_range(self.wavelength_range),
             "yi_cx": self.yi_cx, "yi_cz": self.yi_cz,
+            **_dump_color_metric(self.tolerances, self.tolerance, self.kL, self.kC, self.kH),
         }
 
     def __post_init__(self) -> None:
         from navette._structure import validate_targets as _validate
         import json as _json
         _validate(_json.dumps({"spectral": [], "angular": [], "color": [self._dump()]}))
+
+
+def _dump_color_metric(tolerances, tolerance, kL, kC, kH):
+    """Keep JSON numeric and preserve null entries in a tolerance vector."""
+    def finite(value, name):
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise ValueError(f"color: {name} must be finite and > 0.")
+        try:
+            value = float(value)
+        except OverflowError as exc:
+            raise ValueError(f"color: {name} must be finite and > 0.") from exc
+        if not isfinite(value):
+            raise ValueError(f"color: {name} must be finite and > 0.")
+        return value
+
+    out = {}
+    if tolerances is not None:
+        if isinstance(tolerances, np.ndarray):
+            tolerances = tolerances.tolist()
+        if isinstance(tolerances, (tuple, list)):
+            out["tolerances"] = [None if v is None else finite(v, "tolerances") for v in tolerances]
+        else:
+            out["tolerances"] = finite(tolerances, "tolerances")
+    if tolerance is not None:
+        out["tolerance"] = finite(tolerance, "tolerance")
+    for name, value in (("kL", kL), ("kC", kC), ("kH", kH)):
+        value = finite(value, name)
+        if value != 1.0:
+            out[name] = value
+    return out
 
 
 def _dump_angle(stem: str, deg, rad, normal: bool = False) -> dict:

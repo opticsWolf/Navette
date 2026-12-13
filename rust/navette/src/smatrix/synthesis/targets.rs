@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::color_merit::{ColorDemand, ColorDistance, ColorQuantity, ColorReference};
+use super::color_merit::{
+    ColorDemand, ColorDistance, ColorQuantity, ColorReference, ColorTolerances,
+};
 use super::merit::{
     ConstraintKind, CurveId, IntensityRatio, MeritKey, MeritSpec, MeritTarget, Radians,
     SimTransform, StokesDemand, StokesQuantity,
@@ -205,6 +207,16 @@ pub struct ColorTargetJson {
     pub quantity: String,
     pub reference: ReferenceJson,
     pub distance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<ColorTolerances>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
+    #[serde(default = "d_weight", rename = "kL", skip_serializing_if = "is_unit")]
+    pub k_l: f64,
+    #[serde(default = "d_weight", rename = "kC", skip_serializing_if = "is_unit")]
+    pub k_c: f64,
+    #[serde(default = "d_weight", rename = "kH", skip_serializing_if = "is_unit")]
+    pub k_h: f64,
     /// Optional sample-integration window `[lo, hi]` nm (`None` = full
     /// overlap). Restricts the sample integral only — white stays the
     /// full-illuminant white, DomWl locus stays full-CMF. Wrong-length
@@ -244,6 +256,10 @@ pub struct ColorTargetJson {
     /// and look like a physics result.
     #[serde(default)]
     pub environment: Option<String>,
+}
+
+fn is_unit(value: &f64) -> bool {
+    *value == 1.0
 }
 
 fn d_color_kind() -> String {
@@ -870,9 +886,10 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         "Din99" => ColorQuantity::Din99,
         "White" => ColorQuantity::White,
         "Yellow" => ColorQuantity::Yellow,
+        "uv76" => ColorQuantity::Uv76,
         q => {
             return Err(format!(
-                "color: unknown quantity {q:?} (one of 'Lab'|'XyY'|'LCh'|'Oklab'|'Y'|'DomWl'|'sRGB'|'Luv'|'XYZ'|'Din99'|'White'|'Yellow')."
+                "color: unknown quantity {q:?} (one of 'Lab'|'XyY'|'LCh'|'Oklab'|'Y'|'DomWl'|'sRGB'|'Luv'|'XYZ'|'Din99'|'White'|'Yellow'|'uv76')."
             ));
         }
     };
@@ -880,9 +897,11 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         "DeltaE2000" => ColorDistance::DeltaE2000,
         "DeltaE76" => ColorDistance::DeltaE76,
         "Channels" => ColorDistance::Channels,
+        "DeltaUV" => ColorDistance::DeltaUV,
+        "DeltaAB" => ColorDistance::DeltaAB,
         d => {
             return Err(format!(
-                "color: unknown distance {d:?} (one of 'DeltaE2000'|'DeltaE76'|'Channels')."
+                "color: unknown distance {d:?} (one of 'DeltaE2000'|'DeltaE76'|'Channels'|'DeltaUV'|'DeltaAB')."
             ));
         }
     };
@@ -890,7 +909,7 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         ReferenceJson::Valid(r) => r.clone(),
         ReferenceJson::Other(v) => {
             return Err(format!(
-                "color: reference must be a [3] triple (scalar for 'Y'|'Yellow', [2] pair for 'DomWl'|'White'), got {v}."
+                "color: reference must be a [3] triple (scalar for 'Y'|'Yellow', [2] pair for 'DomWl'|'White'|'uv76'), got {v}."
             ));
         }
     };
@@ -933,7 +952,8 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         t.yi_cz
             .unwrap_or(crate::smatrix::synthesis::color_merit::E313_CZ_D65_10),
         t.wavelength_range,
-    )
+    )?
+    .with_metric_options(t.tolerances.as_ref(), t.tolerance, [t.k_l, t.k_c, t.k_h])
 }
 
 /// One line per s-against-p demand (retardance, intensity ratio) whose
@@ -2101,6 +2121,11 @@ mod tests {
             quantity: "Lab".to_string(),
             reference: ReferenceJson::Valid(ColorReference::Triple([60.0, 10.0, -20.0])),
             distance: "DeltaE2000".to_string(),
+            tolerances: None,
+            tolerance: None,
+            k_l: 1.0,
+            k_c: 1.0,
+            k_h: 1.0,
             weight: 1.0,
             wavelength_range: None,
             yi_cx: None,

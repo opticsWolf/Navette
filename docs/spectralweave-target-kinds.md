@@ -633,35 +633,35 @@ crosses an edge is evaluated with the pre-step linearization and
 self-corrects on the next re-fold; persistent oscillation around an edge
 means the step size is too large — damp it.
 
-## Color demands (`ColorTarget`, v1)
+## Color demands (`ColorTarget`)
 
 One demand = front R/T intensity curve × angle × illuminant × observer ×
 quantity × distance × weight. Defaults D65 + 1931 2°, all overridable;
 names (`"D65"`, `"1931_2deg"`) resolve to the embedded defaults, anything
 else must be an explicit table (no registry to drift).
 
-- **Quantities/distances:** Lab|XyY (P1), LCh|Oklab|Y (P2),
-  DomWl|sRGB|Luv|XYZ|Din99|White|Yellow (P3) ×
-  DeltaE2000|DeltaE76|Channels, with the compat matrix enforced at
-  compile (DeltaE2000|DeltaE76 live in Lab|LCh only — everything else
-  takes Channels; Y|Yellow are scalar Channels; DomWl|White are pair
-  Channels). Lab white is always the demand illuminant's own white
-  (computed at compile from native tables, never adapted).
+- **Quantities and distances:** `Channels` works with every quantity.
+  `DeltaE2000`, `DeltaE76` and `DeltaAB` require `Lab` or `LCh`
+  and measure distance in Lab. `DeltaUV` requires `uv76`.
+  `Y` and `Yellow` take a scalar reference. `DomWl`, `White`
+  and `uv76` take pairs. The other quantities take triples. Lab uses
+  the demand illuminant's own white, computed from the native tables.
 - **Kinds/transforms:** `Exact` + `linear` only. No `integral` /
   `count_norm` / `phase` / `band` — a color demand already is integral
   (one residual per demand, not per wavelength).
-- **Channels tolerances are unit and fixed (v1):** there is no
-  per-channel tol — every Channels residual divides by 1.0 in native
-  channel units, and `weight` scales the whole demand only. Effective
-  weighting this implies: Lab/LCh/sRGB channels are comparable-by-luck
-  (L ~ 0-100 vs a/b, hue degrees, rgb units); XyY/XYZ/Y compare
-  commensurate 0-1 units; White W (0-100) vs Tw comparable-ish. The
-  exception is **DomWl: wavelength (nm) vs purity (0-1) equally
-  weighted, so 1 nm ≡ 1.0 purity — purity is ~100x mute in practice
-  and the demand overwhelmingly optimizes wavelength.** A purity-first
-  DomWl demand is not expressible in v1 (per-channel tol is parked as
-  a non-breaking additive follow-up); use `weight` for demand-level
-  balance only.
+- **Channel tolerances.** `tolerances` can be a scalar broadcast to every
+  channel, or one value per channel. Each active tolerance must be
+  finite and positive. Omit a channel with `None` (`null` in JSON)
+  inside the sequence and keep at least one channel active. The default
+  is unit tolerance in the quantity's own units. For example,
+  `tolerances=(0.005, 0.005, None)` on `XyY` scores only x and y.
+  A `DomWl` demand can use different scales for wavelength in nm and
+  purity, or ignore either coordinate.
+- **Named distances.** Use a single positive finite `tolerance` as the
+  distance divisor (default 1). The merit is
+  `weight * (distance / tolerance)^2`. Non-unit `tolerances` require
+  `Channels`. `DeltaE2000` also accepts positive finite `kL`, `kC`
+  and `kH`, each defaulting to 1.
 - **Wavelength window:** optional `wavelength_range: [lo, hi]` nm per
   demand restricts the *sample* integral only — the white stays the
   full-illuminant white and the DomWl locus stays full-CMF, so windowed
@@ -696,6 +696,21 @@ else must be an explicit table (no registry to drift).
   targets. Zero points are skipped in the hot pass, so color-free sets
   are bitwise unaffected.
 
+### Distances and lightness
+
+`uv76` gives the CIE 1976 u′, v′ chromaticity coordinates
+$u′ = 4X/(X+15Y+3Z)$ and $v′ = 9Y/(X+15Y+3Z)$. It requires a finite
+denominator greater than `1e-12`. `DeltaUV` measures Euclidean distance
+from the target pair. `DeltaAB` measures $\sqrt{(a^* - a_t^*)^2 +
+(b^* - b_t^*)^2}$ in Lab, converting LCh references to Lab first.
+
+| Distance | Lightness dependence | Notes |
+|---|---|---|
+| `uv76` with `DeltaUV` | Invariant to brightness scaling | CIE 1976 u′v′ is more perceptually even than xy. |
+| `XyY` with equal x/y tolerances and Y ignored | Invariant to brightness scaling | Euclidean Δxy weights visibly different errors unevenly across the diagram. |
+| `Lab` or `LCh` with `DeltaAB` | Omits the L* difference | a* and b* shrink at low lightness even at fixed chromaticity. An AR reflection near 0.5% has L* around 4–5. |
+| `DeltaE2000` with large `kL` | Downweights the ΔL* term | The chroma and hue terms still depend on the Lab coordinates. |
+
 ### Extended quantities (P2: LCh | Oklab | Y)
 
 - **LCh:** references convert LCh→Lab once per eval; DeltaE is measured
@@ -709,15 +724,12 @@ else must be an explicit table (no registry to drift).
   smooth). DeltaE on Oklab is refused — equal-tol Channels *is*
   unweighted Euclidean. Note: the in-tree D65 white constant and the
   Oklab matrix disagree ~1e-4 in b (pre-existing); systematic, negligible.
-- **Y:** scalar reference, single residual off `tol[0]` (= 1.0 unit —
-  see the unit-tol note above; the AR classic: dark residual, hue free).
+- **Y:** scalar reference and a single luminance residual.
 
 ### Dominant wavelength + purity (P3: `DomWl`)
 
-- **Reference** is a `[wavelength_nm, purity]` pair; residual is
-  Channels-style off `tol[0]` (nm) / `tol[1]` (purity) — both unit (see
-  the unit-tol note above: purity is effectively ~100x mute). DeltaE
-  refused.
+- **Reference** is a `[wavelength_nm, purity]` pair. The two Channels
+  tolerances are in nm and purity units respectively.
 - **Geometry:** forward ray (own-white → sample) vs the demand-locus
   polyline (monochromatic chromaticities of the demand CMF): a hit past
   the sample is spectral (`purity = 1/t`). A miss means a purple-direction
@@ -751,8 +763,8 @@ else must be an explicit table (no registry to drift).
   0-1, hence x100). The formula needs only XYZ + demand white —
   illuminant-agnostic by construction. Perfect diffuser hits exactly
   (100, 0). No CIE validity-box enforcement (documented scope).
-- **`Yellow`:** ASTM E313 scalar `100*(Cx*X - Cz*Z)/Y` off `tol[0]`
-  (= 1.0 unit).
+- **`Yellow`:** ASTM E313 scalar `100*(Cx*X - Cz*Z)/Y` with a
+  single tolerance.
   Coefficients ride the demand (`yi_cx`/`yi_cz`, defaulting to the E313
   D65/10-deg table 1.3013/1.1498) — other geometries pass their own
   table values explicitly, never silently reuse D65/10-deg.

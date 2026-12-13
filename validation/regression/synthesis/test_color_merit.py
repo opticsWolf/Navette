@@ -7,8 +7,9 @@ import json
 import numpy as np
 import pytest
 
-from navette._smatrix import compile_merit_spec
-from navette.synthesis import sim_curves_from_arrays
+from navette._smatrix import build_needle_targets, compile_merit_spec
+from navette.spectralweave import ColorTarget, TargetCollection
+from navette.synthesis import build_merit_spec, sim_curves_from_arrays
 import navette._color as C
 from navette.data import load_cie_table
 
@@ -73,6 +74,103 @@ def xyy_of(xyz):
   s = xyz[0] + xyz[1] + xyz[2]
   inv = 1.0 / s
   return [xyz[0] * inv, xyz[1] * inv, xyz[1]]
+
+
+def color_spec(**target):
+  col = TargetCollection()
+  col.add(ColorTarget(curve="Rs", **target))
+  return build_merit_spec(col)
+
+
+def color_sim(wl, row):
+  return sim_curves_from_arrays(wl, {"Rs": row}, angles_deg=[0.0])
+
+
+def test_uv76_delta_uv_matches_the_d65_chromaticity():
+  wl, x, y, z, _, ev = window(360.0, 830.0)
+  row = np.ones(wl.size)
+  xyz = xyz_oracle(row.tolist(), wl.tolist(), x.tolist(), y.tolist(), z.tolist(), ev.tolist())
+  denom = xyz[0] + 15.0 * xyz[1] + 3.0 * xyz[2]
+  uv = np.array([4.0 * xyz[0], 9.0 * xyz[1]]) / denom
+  np.testing.assert_allclose(uv, [0.1978, 0.4683], rtol=0.0, atol=1e-4)
+  ref = [0.18, 0.49]
+  spec = color_spec(quantity="uv76", reference=ref, distance="DeltaUV", tolerance=0.02,
+                    weight=4.0)
+  want = 2.0 * np.linalg.norm(uv - ref) / 0.02
+  assert spec.residuals(color_sim(wl, row))[0] == pytest.approx(want, rel=1e-12)
+  assert spec.residuals(color_sim(wl, 0.4 * row))[0] == pytest.approx(want, rel=1e-12)
+  with pytest.raises(ValueError, match="degenerate XYZ in uv76"):
+    spec.residuals(color_sim(wl, 0.0 * row))
+
+
+def test_delta_ab_ignores_reference_lightness_and_lch_matches_lab():
+  wl = np.arange(400.0, 701.0)
+  sim = color_sim(wl, 0.6 + 0.12 * np.cos(wl / 31.0))
+  lab = color_spec(reference=(35.0, 10.0, -20.0), distance="DeltaAB")
+  brighter = color_spec(reference=(80.0, 10.0, -20.0), distance="DeltaAB")
+  lch_ref = _lch_of([65.0, 10.0, -20.0])
+  lch = color_spec(quantity="LCh", reference=lch_ref, distance="DeltaAB")
+  residual = lab.residuals(sim)[0]
+  assert residual > 0.0
+  assert brighter.residuals(sim)[0].hex() == residual.hex()
+  assert lch.residuals(sim)[0] == pytest.approx(residual, rel=1e-14)
+
+
+def test_de2000_uses_all_three_factors_and_the_scalar_tolerance():
+  wl, x, y, z, _, ev = window(400.0, 700.0)
+  row = 0.5 + 0.3 * np.sin((wl - 400.0) / 300.0 * np.pi)
+  ref = (62.0, 18.0, -34.0)
+  tables = dict(illuminant={"wavelengths": wl, "values": ev},
+                observer={"wavelengths": wl, "xyz": np.column_stack((x, y, z)).tolist()})
+  spec = color_spec(reference=ref, kL=1e6, kC=1.5, kH=2.5, tolerance=0.5, **tables)
+  cmf = [v.tolist() for v in (wl, x, y, z, ev)]
+  xyz = xyz_oracle(row.tolist(), *cmf)
+  white = xyz_oracle([1.0] * wl.size, *cmf)
+  lab = C.XYZ_to_Lab(np.array([xyz]), illuminant=white)
+  expected = C.delta_E_CIE2000(lab, np.array([ref]), 1e6, 1.5, 2.5, False)[0] / 0.5
+  assert spec.residuals(color_sim(wl, row))[0] == pytest.approx(expected, rel=1e-12)
+
+
+def test_channel_tolerances_for_scalar_pair_and_ignored_luminance():
+  wl = np.arange(400.0, 701.0)
+  row = 0.5 + 0.2 * np.cos(wl / 31.0)
+  xy = color_spec(quantity="XyY", reference=(0.3, 0.4, 0.8), distance="Channels",
+                  tolerances=(0.02, 0.03, None))
+  assert xy.residuals(color_sim(wl, row))[0] == pytest.approx(
+      xy.residuals(color_sim(wl, 0.5 * row))[0], rel=1e-14)
+  y = color_spec(quantity="Y", reference=0.2, distance="Channels", tolerances=0.1)
+  assert y.residuals(color_sim(wl, np.full(wl.size, 0.5)))[0] == pytest.approx(3.0)
+  white = color_spec(quantity="White", reference=(90.0, 999.0), distance="Channels",
+                     tolerances=(5.0, None))
+  assert white.residuals(color_sim(LAM, np.ones(LAM.size)))[0] == pytest.approx(2.0)
+  uv = color_spec(quantity="uv76", reference=(0.17, 0.46), distance="Channels",
+                  tolerances=np.array([0.02, 0.02]))
+  delta = color_spec(quantity="uv76", reference=(0.17, 0.46), distance="DeltaUV", tolerance=0.02)
+  assert uv.residuals(color_sim(wl, row))[0] == pytest.approx(delta.residuals(color_sim(wl, row))[0])
+
+
+@pytest.mark.parametrize("target", [
+    dict(quantity="uv76", reference=(0.18, 0.49), distance="DeltaUV", tolerance=0.02),
+    dict(reference=(62.0, 18.0, -34.0), distance="DeltaAB", tolerance=2.0),
+    dict(reference=(62.0, 18.0, -34.0), distance="DeltaE2000", kL=1e6),
+    dict(quantity="XyY", reference=(0.3, 0.4, 0.5), distance="Channels",
+         tolerances=(0.02, 0.03, None)),
+])
+def test_new_color_needle_buckets_match_full_merit_finite_differences(target):
+  wl = np.arange(400.0, 701.0, 10.0)
+  row = 0.5 + 0.2 * np.sin((wl - wl[0]) / 30.0)
+  spec = color_spec(**target)
+  sim = color_sim(wl, row)
+  fold = build_needle_targets(spec, wl, sim, angles_deg=np.array([0.0]))["s"]
+  grad = np.asarray(fold["grads_r"]) / 2.0  # s-only demands fold at twice their weight.
+  assert np.max(np.abs(grad)) > 1e-3
+  fd = np.empty(wl.size)
+  for i in range(wl.size):
+    plus, minus = row.copy(), row.copy()
+    plus[i] += 1e-5
+    minus[i] -= 1e-5
+    fd[i] = (spec.merit(color_sim(wl, plus), 1e6) - spec.merit(color_sim(wl, minus), 1e6)) / 2e-5
+  np.testing.assert_allclose(grad, fd, rtol=2e-6, atol=1e-7)
 
 
 def test_xyy_channels_hex_against_oracle():
