@@ -242,8 +242,29 @@ pub fn build_stack_fields_range(
     nsin_fi: Complex64,
     pol: i32,
 ) -> StackFields {
+    build_stack_fields_range_with_cos(
+        start_idx, end_idx, n_slice, d_slice, rv_slice, rt_slice, lam, nsin_fi, None, pol,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_stack_fields_range_with_cos(
+    start_idx: usize,
+    end_idx: usize,
+    n_slice: &[Complex64],
+    d_slice: &[f64],
+    rv_slice: &[f64],
+    rt_slice: &[i32],
+    lam: f64,
+    nsin_fi: Complex64,
+    cos_theta: Option<f64>,
+    pol: i32,
+) -> StackFields {
     assert!(start_idx < end_idx && end_idx < n_slice.len());
-    let common = fields_common(start_idx, end_idx, n_slice, d_slice, lam, nsin_fi);
+    let common = fields_common(
+        start_idx, end_idx, n_slice, d_slice, lam, nsin_fi, cos_theta,
+    );
     fields_sweep(
         start_idx,
         end_idx,
@@ -273,7 +294,7 @@ pub(crate) fn build_stack_fields_range_dual(
     nsin_fi: Complex64,
 ) -> (StackFields, StackFields) {
     assert!(start_idx < end_idx && end_idx < n_slice.len());
-    let common = fields_common(start_idx, end_idx, n_slice, d_slice, lam, nsin_fi);
+    let common = fields_common(start_idx, end_idx, n_slice, d_slice, lam, nsin_fi, None);
     let s = fields_sweep(
         start_idx,
         end_idx,
@@ -307,11 +328,15 @@ fn fields_common(
     d_slice: &[f64],
     lam: f64,
     nsin_fi: Complex64,
+    cos_theta: Option<f64>,
 ) -> FieldsCommon {
     let two_pi_lam = 2.0 * PI / lam;
     let nl = n_slice.len();
 
-    let cos: Vec<Complex64> = n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)).collect();
+    let mut cos: Vec<Complex64> = n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)).collect();
+    if let Some(cos_theta) = cos_theta {
+        cos[0] = cplx(cos_theta, 0.0);
+    }
 
     let beta_nm: Vec<Complex64> = n_slice
         .iter()
@@ -1127,13 +1152,49 @@ pub fn p_multiblock_point(
     locs: &[Option<(usize, usize, f64)>],
     pol: i32,
 ) -> Vec<f64> {
+    p_multiblock_point_with_cos(
+        lam,
+        sin_theta,
+        None,
+        n_slice,
+        thicknesses,
+        incoherent_flags,
+        rough_vals,
+        rough_types,
+        needle_n,
+        quantity,
+        target,
+        weight,
+        locs,
+        pol,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn p_multiblock_point_with_cos(
+    lam: f64,
+    sin_theta: f64,
+    cos_theta: Option<f64>,
+    n_slice: &[Complex64],
+    thicknesses: &[f64],
+    incoherent_flags: &[i32],
+    rough_vals: &[f64],
+    rough_types: &[i32],
+    needle_n: Complex64,
+    quantity: PmbQuantity,
+    target: f64,
+    weight: f64,
+    locs: &[Option<(usize, usize, f64)>],
+    pol: i32,
+) -> Vec<f64> {
     let nsin_fi = n_slice[0] * cplx(sin_theta, 0.0);
     let (blocks, spacers) = partition_blocks(incoherent_flags);
 
     let fields: Vec<StackFields> = blocks
         .iter()
         .map(|&(bs, be)| {
-            build_stack_fields_range(
+            build_stack_fields_range_with_cos(
                 bs,
                 be,
                 n_slice,
@@ -1142,6 +1203,7 @@ pub fn p_multiblock_point(
                 rough_types,
                 lam,
                 nsin_fi,
+                cos_theta,
                 pol,
             )
         })

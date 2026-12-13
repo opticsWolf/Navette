@@ -71,7 +71,12 @@ pub fn reference_phase(
 /// moves the needle site `argmax` — only the predicted-gain bookkeeping.
 #[inline]
 pub fn reference_wavenumber(wavelength: f64, n_inc_re: f64, theta_inc: Radians) -> f64 {
-    2.0 * std::f64::consts::PI * n_inc_re * theta_inc.cos() / wavelength
+    reference_wavenumber_with_cos(wavelength, n_inc_re, theta_inc.cos())
+}
+
+#[inline]
+pub(crate) fn reference_wavenumber_with_cos(wavelength: f64, n_inc_re: f64, cos_theta: f64) -> f64 {
+    2.0 * std::f64::consts::PI * n_inc_re * cos_theta / wavelength
 }
 
 #[inline(always)]

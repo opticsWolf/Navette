@@ -7,6 +7,12 @@ All notable changes to Navette are recorded here. Work items reference
 
 ## [Unreleased]
 
+### Added
+
+- `Solver::new_with_cos` in Rust and the optional `cos_theta=` argument
+  on Python's `core_engine` and `needle_engine` accept an incidence cosine
+  alongside the sine to preserve precision near grazing incidence.
+
 ### Breaking
 
 - `normalization_mode="auto"` now uses raw tolerances for R/T/A/RB/TB/AB

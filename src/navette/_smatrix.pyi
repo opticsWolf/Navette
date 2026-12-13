@@ -127,10 +127,13 @@ def core_engine(
     rough_vals: FloatArray,
     coherence_mode: int,
     requested: int,
+    *,
+    cos_theta: FloatArray | None = ...,
 ) -> dict[str, Any]:
     """One-shot solve. `n_stack_cache` is the wav-major interleaved
     `[re, im]` index buffer. Prefer `Solver` when solving the same stack more
-    than once — it keeps the index cache."""
+    than once — it keeps the index cache. Supply `cos_theta` alongside
+    `sin_theta_arr` to preserve incidence precision near grazing."""
     ...
 
 def needle_engine(
@@ -167,6 +170,8 @@ def needle_engine(
     calc_s: bool = ...,
     calc_p: bool = ...,
     host_mask: BoolArray | None = ...,
+    *,
+    cos_theta: FloatArray | None = ...,
 ) -> dict[str, Any]: ...
 def scan_landscape(
     n_stack: ComplexArray,

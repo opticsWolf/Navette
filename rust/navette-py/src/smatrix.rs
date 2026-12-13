@@ -530,7 +530,7 @@ fn solver_energy_conservation<'py>(
 #[pyo3(name = "core_engine")]
 #[pyo3(signature = (
     wavls, sin_theta_arr, n_layers, n_stack_cache, thicknesses,
-    incoherent_flags, rough_types, rough_vals, coherence_mode, requested
+    incoherent_flags, rough_types, rough_vals, coherence_mode, requested, *, cos_theta=None
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn core_engine(
@@ -545,13 +545,15 @@ pub fn core_engine(
     rough_vals: PyReadonlyArray1<f64>,
     coherence_mode: i32,
     requested: u64,
+    cos_theta: Option<PyReadonlyArray1<f64>>,
 ) -> PyResult<Py<PyDict>> {
     // Thin over the native Solver: hand it the cache in the layout it already
     // arrived in, solve, emit arrays. No physics here.
     use navette::smatrix::solver::Solver;
-    let solver = Solver::from_wav_major_flat(
+    let solver = Solver::from_wav_major_flat_with_cos(
         wavls.as_slice()?,
         sin_theta_arr.as_slice()?,
+        cos_theta.as_ref().map(|a| a.as_slice()).transpose()?,
         n_stack_cache.as_slice()?,
         n_layers as usize,
         thicknesses.as_slice()?,
@@ -581,7 +583,7 @@ pub fn core_engine(
     targets_ab=None, weights_ab=None,
     grads_r=None, grads_t=None,
     start_idx=0, end_idx=None, channel=0,
-    calc_s=true, calc_p=true, host_mask=None
+    calc_s=true, calc_p=true, host_mask=None, *, cos_theta=None
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn needle_engine<'py>(
@@ -619,10 +621,11 @@ pub fn needle_engine<'py>(
     calc_s: bool,
     calc_p: bool,
     host_mask: Option<PyReadonlyArray1<bool>>,
+    cos_theta: Option<PyReadonlyArray1<f64>>,
 ) -> PyResult<Py<PyDict>> {
     // Thin over the native needle_gradient: extract slices, solve
     // detached, reshape flat buffers. No physics here.
-    use navette::smatrix::solver::needle_gradient as core_needle;
+    use navette::smatrix::solver::needle_gradient_with_cos as core_needle;
     let opt = |o: &Option<PyReadonlyArray1<f64>>| -> PyResult<Option<Vec<f64>>> {
         o.as_ref()
             .map(|a| a.as_slice().map(|v| v.to_vec()).map_err(|e| e.into()))
@@ -638,6 +641,7 @@ pub fn needle_engine<'py>(
         needle_n_per_wav.as_slice()?.to_vec(),
         z_grid.as_slice()?.to_vec(),
     );
+    let ct = opt(&cos_theta)?;
     let inc = incoherent_flags
         .as_ref()
         .map(|a| a.as_slice().map(|v| v.to_vec()))
@@ -694,6 +698,7 @@ pub fn needle_engine<'py>(
             core_needle(
                 &wv,
                 &st,
+                ct.as_deref(),
                 n_layers as usize,
                 &cache,
                 &th,

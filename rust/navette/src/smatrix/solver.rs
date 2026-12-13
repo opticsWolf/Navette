@@ -38,6 +38,7 @@ const RECIP_PAR_THRESHOLD: usize = 4096;
 pub struct Solver {
     wavls: Vec<f64>,
     sin_theta: Vec<f64>,
+    cos_theta: Option<Vec<f64>>,
     /// Layer indices per wavelength, wav-major and **flat**: wavelength `w`'s
     /// layers are `n_cache[w * n_layers..][..n_layers]`.
     ///
@@ -228,9 +229,70 @@ impl Solver {
         Ok(())
     }
 
+    /// Configure a solver with a sine-only incidence grid. Reconstructing
+    /// the incidence cosine from the sine loses precision near grazing,
+    /// where the smallest nonzero step is about `1.5e-8`. Use
+    /// [`Solver::new_with_cos`] when the incidence cosine is available.
     pub fn new(
         wavelengths: &[f64],
         sin_theta: &[f64],
+        indices_layer_major: &[Complex64],
+        n_layers: usize,
+        thicknesses: &[f64],
+        incoherent_flags: &[i32],
+        rough_types: &[i32],
+        rough_vals: &[f64],
+        coherence_mode: i32,
+    ) -> Result<Self, String> {
+        Self::from_layer_major(
+            wavelengths,
+            sin_theta,
+            None,
+            indices_layer_major,
+            n_layers,
+            thicknesses,
+            incoherent_flags,
+            rough_types,
+            rough_vals,
+            coherence_mode,
+        )
+    }
+
+    /// Configure a solver with both components of the incidence angle.
+    /// The incidence medium uses the supplied cosine, and the other layers
+    /// use Snell's invariant from the supplied sine. The slices must have
+    /// the same length and the pairs must satisfy `sin²θ + cos²θ = 1`
+    /// within `1e-9`. Each cosine must be finite and in `[0, 1]`.
+    pub fn new_with_cos(
+        wavelengths: &[f64],
+        sin_theta: &[f64],
+        cos_theta: &[f64],
+        indices_layer_major: &[Complex64],
+        n_layers: usize,
+        thicknesses: &[f64],
+        incoherent_flags: &[i32],
+        rough_types: &[i32],
+        rough_vals: &[f64],
+        coherence_mode: i32,
+    ) -> Result<Self, String> {
+        Self::from_layer_major(
+            wavelengths,
+            sin_theta,
+            Some(cos_theta),
+            indices_layer_major,
+            n_layers,
+            thicknesses,
+            incoherent_flags,
+            rough_types,
+            rough_vals,
+            coherence_mode,
+        )
+    }
+
+    fn from_layer_major(
+        wavelengths: &[f64],
+        sin_theta: &[f64],
+        cos_theta: Option<&[f64]>,
         indices_layer_major: &[Complex64],
         n_layers: usize,
         thicknesses: &[f64],
@@ -260,6 +322,7 @@ impl Solver {
         Self::assemble(
             wavelengths,
             sin_theta,
+            cos_theta,
             n_cache,
             n_layers,
             thicknesses,
@@ -281,6 +344,34 @@ impl Solver {
     pub fn from_wav_major_flat(
         wavelengths: &[f64],
         sin_theta: &[f64],
+        n_stack_flat: &[f64],
+        n_layers: usize,
+        thicknesses: &[f64],
+        incoherent_flags: &[i32],
+        rough_types: &[i32],
+        rough_vals: &[f64],
+        coherence_mode: i32,
+    ) -> Result<Self, String> {
+        Self::from_wav_major_flat_with_cos(
+            wavelengths,
+            sin_theta,
+            None,
+            n_stack_flat,
+            n_layers,
+            thicknesses,
+            incoherent_flags,
+            rough_types,
+            rough_vals,
+            coherence_mode,
+        )
+    }
+
+    /// Wavelength-major flat equivalent of [`Solver::new_with_cos`].
+    /// Pass `None` to keep the sine-only incidence calculation.
+    pub fn from_wav_major_flat_with_cos(
+        wavelengths: &[f64],
+        sin_theta: &[f64],
+        cos_theta: Option<&[f64]>,
         n_stack_flat: &[f64],
         n_layers: usize,
         thicknesses: &[f64],
@@ -320,6 +411,7 @@ impl Solver {
         Self::assemble(
             wavelengths,
             sin_theta,
+            cos_theta,
             n_cache,
             n_layers,
             thicknesses,
@@ -339,6 +431,7 @@ impl Solver {
     fn assemble(
         wavelengths: &[f64],
         sin_theta: &[f64],
+        cos_theta: Option<&[f64]>,
         n_cache: Vec<Complex64>,
         n_layers: usize,
         thicknesses: &[f64],
@@ -347,6 +440,9 @@ impl Solver {
         rough_vals: &[f64],
         coherence_mode: i32,
     ) -> Result<Self, String> {
+        if let Some(cos_theta) = cos_theta {
+            validate_cos_theta(sin_theta, cos_theta)?;
+        }
         // C4: refuse optical gain here rather than at each door. Unlike C2 --
         // where Mode A's numbers are a deliberate legacy port and the refusal
         // had to stay above the engine so the parity suite could still reach
@@ -378,6 +474,7 @@ impl Solver {
         Ok(Self {
             wavls: wavelengths.to_vec(),
             sin_theta: sin_theta.to_vec(),
+            cos_theta: cos_theta.map(<[f64]>::to_vec),
             n_cache,
             inv_n_cache,
             flat_cache: OnceLock::new(),
@@ -492,11 +589,13 @@ impl Solver {
             return Err("`indices` must be per-layer or (n_layers, n_wavs).".to_string());
         };
         let sin_theta = crate::smatrix::angle::sines(angles);
+        let cos_theta: Vec<f64> = angles.iter().map(|angle| angle.cos()).collect();
         let zero_f = vec![0.0; n_layers];
         let zero_i = vec![0; n_layers];
-        Self::new(
+        Self::new_with_cos(
             wavelengths,
             &sin_theta,
+            &cos_theta,
             &full,
             n_layers,
             thicknesses.unwrap_or(&zero_f),
@@ -543,9 +642,10 @@ impl Solver {
         host_mask: Option<&[bool]>,
         gain_shift_phi: f64,
     ) -> Result<NeedleSolution, String> {
-        needle_gradient(
+        needle_gradient_with_cos(
             &self.wavls,
             &self.sin_theta,
+            self.cos_theta.as_deref(),
             self.n_layers,
             self.flat_cache(),
             &self.thicknesses,
@@ -594,10 +694,11 @@ impl Solver {
                 let a = k / num_wavs;
                 let w = k % num_wavs;
                 match level {
-                    Level::Intensities => solve_point_intensity(
+                    Level::Intensities => solve_point_intensity_with_cos(
                         idx_n,
                         self.wavls[w],
                         self.sin_theta[a],
+                        self.cos_theta.as_ref().map(|cos| cos[a]),
                         self.layer_n(w),
                         self.layer_inv_n(w),
                         &self.thicknesses,
@@ -608,10 +709,11 @@ impl Solver {
                         need_s,
                         need_p,
                     ),
-                    Level::ComplexAmps | Level::Cross => solve_point(
+                    Level::ComplexAmps | Level::Cross => solve_point_with_cos(
                         idx_n,
                         self.wavls[w],
                         self.sin_theta[a],
+                        self.cos_theta.as_ref().map(|cos| cos[a]),
                         self.layer_n(w),
                         self.layer_inv_n(w),
                         &self.thicknesses,
@@ -795,10 +897,11 @@ impl Solver {
             let total_d: f64 = self.thicknesses[1..self.n_layers.saturating_sub(1)]
                 .iter()
                 .sum();
-            Some(differential_phase_rows(
+            Some(differential_phase_rows_with_cos(
                 rows,
                 &self.wavls,
                 &self.sin_theta,
+                self.cos_theta.as_deref(),
                 total_d,
                 &n0_re,
                 num_wavs,
@@ -816,10 +919,11 @@ impl Solver {
             let total_d: f64 = self.thicknesses[1..self.n_layers.saturating_sub(1)]
                 .iter()
                 .sum();
-            Some(differential_phase_rows(
+            Some(differential_phase_rows_with_cos(
                 rows,
                 &self.wavls,
                 &self.sin_theta,
+                self.cos_theta.as_deref(),
                 total_d,
                 &n0_re,
                 num_wavs,
@@ -1182,6 +1286,29 @@ pub struct Solution {
     pub dispmaps: Vec<(String, [Vec<f64>; 4])>,
 }
 
+fn validate_cos_theta(sin_theta: &[f64], cos_theta: &[f64]) -> Result<(), String> {
+    if cos_theta.len() != sin_theta.len() {
+        return Err(format!(
+            "cos_theta length {} must match sin_theta length {}",
+            cos_theta.len(),
+            sin_theta.len()
+        ));
+    }
+    for (i, (&sin, &cos)) in sin_theta.iter().zip(cos_theta).enumerate() {
+        if !(0.0..=1.0).contains(&cos) {
+            return Err(format!(
+                "cos_theta[{i}] must be finite and in [0, 1] (got {cos})"
+            ));
+        }
+        if !sin.is_finite() || (sin * sin + cos * cos - 1.0).abs() > 1e-9 {
+            return Err(format!(
+                "sin_theta[{i}] and cos_theta[{i}] must be finite and satisfy sin² + cos² = 1 within 1e-9"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Key suffixes for the dispersion 4-tuple, in order.
 pub const DISP_SUFFIXES: [(&str, usize); 4] = [("GD", 0), ("GDD", 1), ("TOD", 2), ("FOD", 3)];
 
@@ -1432,12 +1559,63 @@ pub fn needle_gradient(
     host_mask: Option<&[bool]>,
     gain_shift_phi: f64,
 ) -> Result<NeedleSolution, String> {
+    needle_gradient_with_cos(
+        wavls,
+        sin_theta,
+        None,
+        n_layers,
+        n_stack_cache,
+        thicknesses,
+        rough_types,
+        rough_vals,
+        needle_n_per_wav,
+        z_grid,
+        requested,
+        incoherent_flags,
+        demands_in,
+        start_idx,
+        end_idx,
+        channel,
+        calc_s,
+        calc_p,
+        host_mask,
+        gain_shift_phi,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn needle_gradient_with_cos(
+    wavls: &[f64],
+    sin_theta: &[f64],
+    cos_theta: Option<&[f64]>,
+    n_layers: usize,
+    n_stack_cache: &[f64],
+    thicknesses: &[f64],
+    rough_types: &[i32],
+    rough_vals: &[f64],
+    needle_n_per_wav: &[Complex64],
+    z_grid: &[f64],
+    requested: u64,
+    incoherent_flags: Option<&[i32]>,
+    demands_in: &NeedleDemands<'_>,
+    start_idx: usize,
+    end_idx: Option<usize>,
+    channel: usize,
+    calc_s: bool,
+    calc_p: bool,
+    host_mask: Option<&[bool]>,
+    gain_shift_phi: f64,
+) -> Result<NeedleSolution, String> {
     if requested == 0 {
         return Err(String::from("empty request mask"));
     }
 
     let num_wavs = wavls.len();
     let num_angles = sin_theta.len();
+    if let Some(cos_theta) = cos_theta {
+        validate_cos_theta(sin_theta, cos_theta)?;
+    }
     let total_points = num_wavs * num_angles;
     let nz = z_grid.len();
 
@@ -1738,6 +1916,7 @@ pub fn needle_gradient(
             let w = k % num_wavs;
             let lam = wavls[w];
             let sin_t = sin_theta[a];
+            let cos_t = cos_theta.map(|angles| angles[a]);
             let base = w * nl * 2;
             let ns: Vec<Complex64> = (0..nl)
                 .map(|l| {
@@ -1766,7 +1945,7 @@ pub fn needle_gradient(
                         continue;
                     }
                     let pol = pi as i32;
-                    let fields = build_stack_fields_range(
+                    let fields = build_stack_fields_range_with_cos(
                         start_idx,
                         idx_end,
                         &ns,
@@ -1775,6 +1954,7 @@ pub fn needle_gradient(
                         rough_types,
                         lam,
                         nsin_fi,
+                        cos_t,
                         pol,
                     );
                     if want_p {
@@ -1991,9 +2171,10 @@ pub fn needle_gradient(
                         o.set(
                             ch,
                             pi,
-                            p_multiblock_point(
+                            p_multiblock_point_with_cos(
                                 lam,
                                 sin_t,
+                                cos_t,
                                 &ns,
                                 thicknesses,
                                 flags,
@@ -3145,6 +3326,179 @@ mod tests {
             r0.iter().zip(&r1).any(|(a, b)| (a - b).abs() > 1e-4),
             "uncapped, the split should leave a trace"
         );
+    }
+
+    #[test]
+    fn explicit_cosine_recovers_grazing_reflection() {
+        for (stack, (indices, thicknesses)) in grazing_stacks().into_iter().enumerate() {
+            for cos in [1e-7_f64, 1e-8, 1e-10, 1e-12] {
+                let sin = (1.0 - cos * cos).sqrt();
+                let reference = characteristic_reflectance(&indices, &thicknesses, sin, cos);
+                let exact = grazing_amplitudes(&indices, &thicknesses, sin, Some(cos));
+                let legacy = grazing_amplitudes(&indices, &thicknesses, sin, None);
+                let error = |actual: [Complex64; 2]| {
+                    actual
+                        .into_iter()
+                        .zip(reference)
+                        .map(|(a, r)| (a - r).norm())
+                        .fold(0.0, f64::max)
+                };
+                assert!(
+                    error(exact) <= 1e-12,
+                    "stack {stack}, cos {cos:e}: {exact:?} vs {reference:?}"
+                );
+                assert!(error(legacy) > error(exact), "stack {stack}, cos {cos:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_incidence_inputs_agree_near_the_critical_angle() {
+        let critical = (1.0_f64 - (1.0_f64 / 1.5).powi(2)).sqrt();
+        for (indices, thicknesses) in grazing_stacks() {
+            for offset in [0.0, -1e-3, 1e-3, -1e-6, 1e-6, -1e-9, 1e-9, -1e-12, 1e-12] {
+                let cos = critical + offset;
+                let sin = (1.0 - cos * cos).sqrt();
+                let reference = characteristic_reflectance(&indices, &thicknesses, sin, cos);
+                let exact = grazing_amplitudes(&indices, &thicknesses, sin, Some(cos));
+                let legacy = grazing_amplitudes(&indices, &thicknesses, sin, None);
+                for ((want, actual), old) in reference.into_iter().zip(exact).zip(legacy) {
+                    assert!((old - actual).norm() <= 1e-12, "cos offset {offset:e}");
+                    // The solver regularizes the singular p admittance at
+                    // exactly zero exit cosine. Both inputs share that limit.
+                    let reference_tol = if offset == 0.0 { 1e-11 } else { 1e-12 };
+                    assert!(
+                        (actual - want).norm() <= reference_tol,
+                        "cos offset {offset:e}: {actual} vs {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn supplied_cosine_validates_shape_range_and_consistency() {
+        let build = |sin: &[f64], cos: &[f64]| {
+            Solver::new_with_cos(
+                &[550.0],
+                sin,
+                cos,
+                &[Complex64::new(1.5, 0.0), Complex64::new(1.0, 0.0)],
+                2,
+                &[0.0; 2],
+                &[0; 2],
+                &[0; 2],
+                &[0.0; 2],
+                MODE_B,
+            )
+        };
+        for (sin, cos, expect) in [
+            (&[0.0][..], &[][..], "length"),
+            (&[0.0][..], &[f64::NAN][..], "finite and in [0, 1]"),
+            (&[0.0][..], &[f64::INFINITY][..], "finite and in [0, 1]"),
+            (&[0.0][..], &[-0.1][..], "finite and in [0, 1]"),
+            (&[0.0][..], &[1.1][..], "finite and in [0, 1]"),
+            (&[0.0][..], &[0.5][..], "sin² + cos²"),
+            (&[f64::NAN][..], &[1.0][..], "sin² + cos²"),
+        ] {
+            let err = build(sin, cos).err().expect("invalid angle was accepted");
+            assert!(err.contains("cos_theta") && err.contains(expect), "{err}");
+        }
+        assert!(build(&[1.0, 1.0, 0.0], &[0.0, 1e-12, 1.0]).is_ok());
+    }
+
+    fn grazing_stacks() -> [(Vec<Complex64>, Vec<f64>); 3] {
+        let stack = |films: &[(f64, f64)]| {
+            let layers = std::iter::once((1.5, 0.0))
+                .chain(films.iter().copied())
+                .chain(std::iter::once((1.0, 0.0)));
+            layers.map(|(n, d)| (Complex64::new(n, 0.0), d)).unzip()
+        };
+        [
+            stack(&[]),
+            stack(&[(1.38, 100.0)]),
+            stack(&[(2.3, 550.0 / (4.0 * 2.3)), (1.38, 550.0 / (4.0 * 1.38))].repeat(6)),
+        ]
+    }
+
+    /// Characteristic matrices carry the electric and magnetic fields from
+    /// the substrate back to the incidence boundary. The outgoing substrate
+    /// fields are proportional to (1, η_s) or (cos θ, n) so the p branch
+    /// also covers the critical-angle limit without dividing by zero.
+    fn characteristic_reflectance(
+        indices: &[Complex64],
+        thicknesses: &[f64],
+        sin: f64,
+        cos: f64,
+    ) -> [Complex64; 2] {
+        let nsin = indices[0] * sin;
+        let layer_cos = |n: Complex64| {
+            let c = (Complex64::new(1.0, 0.0) - (nsin / n).powi(2)).sqrt();
+            if c.im < 0.0 { -c } else { c }
+        };
+        let last = indices.len() - 1;
+        let exit = indices[last];
+        let exit_cos = layer_cos(exit);
+        let minus_i = Complex64::new(0.0, -1.0);
+        [true, false].map(|s_pol| {
+            let (mut e, mut h) = if s_pol {
+                (Complex64::new(1.0, 0.0), exit * exit_cos)
+            } else {
+                (exit_cos, exit)
+            };
+            for (&n, &d) in indices[1..last].iter().zip(&thicknesses[1..last]).rev() {
+                let c = layer_cos(n);
+                let eta = if s_pol { n * c } else { n / c };
+                let delta = 2.0 * PI / 550.0 * d * n * c;
+                let (s, c) = (minus_i * delta.sin(), delta.cos());
+                (e, h) = (c * e + s / eta * h, s * eta * e + c * h);
+            }
+            let y = if s_pol {
+                indices[0] * cos
+            } else {
+                indices[0] / cos
+            };
+            (y * e - h) / (y * e + h)
+        })
+    }
+
+    fn grazing_amplitudes(
+        indices: &[Complex64],
+        thicknesses: &[f64],
+        sin: f64,
+        cos: Option<f64>,
+    ) -> [Complex64; 2] {
+        let n = indices.len();
+        let zeros = vec![0; n];
+        let rough = vec![0.0; n];
+        let solver = match cos {
+            Some(cos) => Solver::new_with_cos(
+                &[550.0],
+                &[sin],
+                &[cos],
+                indices,
+                n,
+                thicknesses,
+                &zeros,
+                &zeros,
+                &rough,
+                MODE_B,
+            ),
+            None => Solver::new(
+                &[550.0],
+                &[sin],
+                indices,
+                n,
+                thicknesses,
+                &zeros,
+                &zeros,
+                &rough,
+                MODE_B,
+            ),
+        }
+        .unwrap();
+        let sol = solver.solve(amplitudes_request()).unwrap();
+        ["rs_c", "rp_c"].map(|key| sol.c64maps.iter().find(|(k, _)| k == key).unwrap().1[0])
     }
 
     #[test]

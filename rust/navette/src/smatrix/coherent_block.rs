@@ -55,6 +55,7 @@ fn solve_pol_specialized<const IS_S: bool>(
     rt_slice: &[i32],
     lam: f64,
     nsin_fi: Complex64,
+    cos_theta: Option<f64>,
 ) -> BlockResult {
     let two_pi_lam = 2.0 * PI / lam;
 
@@ -78,7 +79,10 @@ fn solve_pol_specialized<const IS_S: bool>(
     let mut sg_rb = Complex64::new(0.0, 0.0);
 
     let mut n_curr = n_slice[start_idx];
-    let mut cos_curr = {
+    let front_cos = cos_theta.filter(|_| start_idx == 0);
+    let mut cos_curr = if let Some(cos) = front_cos {
+        Complex64::new(cos, 0.0)
+    } else {
         let r0 = nsin_fi * inv_n_slice[start_idx];
         let v = Complex64::new(1.0, 0.0) - r0 * r0;
         forward_branch(csqrt_fast(v), n_slice[start_idx])
@@ -207,6 +211,36 @@ pub fn solve_coherent_block_fields_inner(
     nsin_fi: Complex64,
     pol: i32,
 ) -> BlockResult {
+    solve_coherent_block_fields_inner_with_cos(
+        start_idx,
+        end_idx,
+        n_slice,
+        inv_n_slice,
+        d_slice,
+        rv_slice,
+        rt_slice,
+        lam,
+        nsin_fi,
+        None,
+        pol,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_coherent_block_fields_inner_with_cos(
+    start_idx: usize,
+    end_idx: usize,
+    n_slice: &[Complex64],
+    inv_n_slice: &[Complex64],
+    d_slice: &[f64],
+    rv_slice: &[f64],
+    rt_slice: &[i32],
+    lam: f64,
+    nsin_fi: Complex64,
+    cos_theta: Option<f64>,
+    pol: i32,
+) -> BlockResult {
     if pol == POL_S {
         solve_pol_specialized::<true>(
             start_idx,
@@ -218,6 +252,7 @@ pub fn solve_coherent_block_fields_inner(
             rt_slice,
             lam,
             nsin_fi,
+            cos_theta,
         )
     } else {
         solve_pol_specialized::<false>(
@@ -230,6 +265,7 @@ pub fn solve_coherent_block_fields_inner(
             rt_slice,
             lam,
             nsin_fi,
+            cos_theta,
         )
     }
 }
@@ -257,6 +293,34 @@ pub fn solve_coherent_block_fields_dual(
     lam: f64,
     nsin_fi: Complex64,
 ) -> (BlockResult, BlockResult) {
+    solve_coherent_block_fields_dual_with_cos(
+        start_idx,
+        end_idx,
+        n_slice,
+        inv_n_slice,
+        d_slice,
+        rv_slice,
+        rt_slice,
+        lam,
+        nsin_fi,
+        None,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_coherent_block_fields_dual_with_cos(
+    start_idx: usize,
+    end_idx: usize,
+    n_slice: &[Complex64],
+    inv_n_slice: &[Complex64],
+    d_slice: &[f64],
+    rv_slice: &[f64],
+    rt_slice: &[i32],
+    lam: f64,
+    nsin_fi: Complex64,
+    cos_theta: Option<f64>,
+) -> (BlockResult, BlockResult) {
     let two_pi_lam = 2.0 * PI / lam;
 
     // S-matrix accumulators for both polarizations.
@@ -274,7 +338,10 @@ pub fn solve_coherent_block_fields_dual(
     );
 
     let mut n_curr = n_slice[start_idx];
-    let mut cos_curr = {
+    let front_cos = cos_theta.filter(|_| start_idx == 0);
+    let mut cos_curr = if let Some(cos) = front_cos {
+        Complex64::new(cos, 0.0)
+    } else {
         let r0 = nsin_fi * inv_n_slice[start_idx];
         let v = Complex64::new(1.0, 0.0) - r0 * r0;
         forward_branch(csqrt_fast(v), n_slice[start_idx])
