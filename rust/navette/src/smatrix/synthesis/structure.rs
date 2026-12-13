@@ -20,10 +20,11 @@
 //!   incoherent_flags / rough_types / rough_vals — [n_layers]
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use num_complex::Complex64;
 
+use crate::smatrix::coherent_block::LmOpticsCache;
 use crate::smatrix::optics_core::cplx;
 use crate::smatrix::synthesis::config::ThinLayerPolicy;
 use crate::structure::Span;
@@ -2389,6 +2390,7 @@ impl DesignStack {
             roughness_cap: self.roughness_cap,
             has_roughness,
             n_layers,
+            optics_cache: OnceLock::new(),
         }
     }
 
@@ -2660,6 +2662,7 @@ pub(crate) struct CachedSolverBase {
     pub roughness_cap: f64,
     pub has_roughness: bool,
     pub n_layers: usize,
+    pub optics_cache: OnceLock<Option<LmOpticsCache>>,
 }
 
 impl CachedSolverBase {

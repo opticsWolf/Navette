@@ -23,7 +23,9 @@ use crate::lsq::backends::{LsqResult, solve_least_squares};
 use crate::lsq::lm::JacobianSource;
 use crate::lsq::lm::{JacobianMode, LmConfig, NoJacobian};
 use crate::lsq::pool::in_lm_pool;
-use crate::smatrix::coherent_block::{BlockResult, solve_coherent_block_fields_dual};
+use crate::smatrix::coherent_block::{
+    BlockResult, LmOpticsCache, solve_coherent_block_fields_dual,
+};
 use crate::smatrix::needle_operator::{
     CascadeTrack, FieldsScratch, block_flux_factors, block_flux_factors_view, block_intensities,
     build_stack_fields_range_dual, cascade_step, partition_blocks, spacer_tau, star_real,
@@ -240,6 +242,21 @@ impl SmatrixContext {
         } else {
             &base.raw_rough_vals
         };
+        let optics_cache = if !base.incoherent_flags.contains(&1) {
+            base.optics_cache
+                .get_or_init(|| {
+                    LmOpticsCache::build(
+                        &base.n_stack_cache,
+                        &base.inv_n_cache,
+                        self.wavls.len(),
+                        &self.sin_theta,
+                        base.n_layers,
+                    )
+                })
+                .as_ref()
+        } else {
+            None
+        };
         self.simulate_with_arrays(
             &base.n_stack_cache,
             &base.inv_n_cache,
@@ -250,6 +267,7 @@ impl SmatrixContext {
             base.n_layers,
             par_films,
             None,
+            optics_cache,
         )
     }
 
@@ -274,6 +292,7 @@ impl SmatrixContext {
             nl,
             par_films,
             env,
+            None,
         )
     }
 
@@ -289,6 +308,7 @@ impl SmatrixContext {
         nl: usize,
         par_films: &[usize],
         env: Option<usize>,
+        optics_cache: Option<&LmOpticsCache>,
     ) -> Result<(SimCurves, Option<CurveDeposits>), String> {
         // Complex rows are built for the demands this solve serves: the
         // whole spec on the flat path, one environment's in a joint run.
@@ -360,8 +380,11 @@ impl SmatrixContext {
             let n_slice = &n_stack_cache[span.clone()];
             let inv_n_slice = &inv_n_cache[span];
             let nsin_fi = n_slice[0] * Complex64::new(self.sin_theta[a], 0.0);
-            let (s_res, p_res) = match &partition {
-                None => solve_coherent_block_fields_dual(
+            let (s_res, p_res) = match (&partition, optics_cache) {
+                (None, Some(cache)) => {
+                    cache.solve_point(k, n_slice, thicknesses, rough_vals, rough_types, lam)
+                }
+                (None, None) => solve_coherent_block_fields_dual(
                     start,
                     end,
                     n_slice,
@@ -372,7 +395,7 @@ impl SmatrixContext {
                     lam,
                     nsin_fi,
                 ),
-                Some((blocks, spacers)) => solve_cascade_dual(
+                (Some((blocks, spacers)), _) => solve_cascade_dual(
                     blocks,
                     spacers,
                     n_slice,
