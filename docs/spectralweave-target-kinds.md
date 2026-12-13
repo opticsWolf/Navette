@@ -645,9 +645,15 @@ means the step size is too large — damp it.
 ## Color demands (`ColorTarget`)
 
 One demand = front R/T intensity curve × angle × illuminant × observer ×
-quantity × distance × weight. Defaults D65 + 1931 2°, all overridable;
-names (`"D65"`, `"1931_2deg"`) resolve to the embedded defaults, anything
-else must be an explicit table (no registry to drift).
+quantity × distance × weight. The defaults are `"D65"` and `"1931_2deg"`.
+
+- **Illuminants:** `A`, `C`, `D55`, `D65`, `D75`, `ID50`, `ID65`,
+  `FL1`–`FL12`, `FL3.1`–`FL3.15`, `HP1`–`HP5`, `LED-B1`–`LED-B5`,
+  `LED-BH1`, `LED-RGB1`, `LED-V1`, `LED-V2`, and `L41`.
+  Short names use the 1 nm grid where available. Pass a table with
+  `wavelengths` and `values` for another spectrum or grid.
+- **Observers:** `1931_2deg`, `1964_10deg`, `2006_2deg`, and `2006_10deg`.
+  Pass a table with `wavelengths` and `xyz` for another observer or grid.
 
 - **Quantities and distances:** `Channels` works with every quantity.
   `DeltaE2000`, `DeltaE76` and `DeltaAB` require `Lab` or `LCh`
@@ -737,8 +743,8 @@ it came from a white point.
 Other quantities require numeric references. Lab and LCh store a white
 lightness of 100 for reporting, and the supported distances and masks
 exclude it. For `uv76` and `XyY` white references, optional
-`reference_illuminant` takes the same forms as `illuminant` (`"D65"` or
-an explicit table). The same observer computes both whites. It changes
+`reference_illuminant` accepts the same CIE names and explicit tables as
+`illuminant`. The same observer computes both whites. It changes
 the chromaticity reference while the sample continues to use the demand
 illuminant. Lab and LCh use the demand white for their coordinates.
 

@@ -77,7 +77,7 @@ The color-demand implementation lives in
    L* ignored. LCh Channels also requires hue ignored. `uv76` uses the
    white's chromaticity pair. `XyY` requires Y ignored. Only `uv76`
    and `XyY` white references allow `reference_illuminant` as a named
-   D65 source or explicit spectrum, using the demand observer. Other
+   CIE source or explicit spectrum, using the demand observer. Other
    quantities use explicit numeric references.
 4. **Done — distance radius.** A named distance accepts finite
    `within >= 0` and penalizes the squared exceedance beyond that
@@ -139,13 +139,29 @@ at the default count. All 120 timing processes matched the merit
 fingerprint `46dc154d6946ee40`. The Windows needle pin, differential
 tests, and full verification battery passed.
 
+## 6. Public CIE tables
+
+The 97 original DataCite JSON files live in `rust/navette/data/CIE/`.
+The default Cargo feature `cie-data` embeds them for Rust and Python.
+Disabling the feature leaves the compact D65 and 1931 2° kernel tables
+available. CI compares the compact defaults with their canonical sources.
+
+Rust exposes keys, raw JSON, parsed tables, and typed illuminant and
+observer accessors through `navette::color::cie`. Python exposes
+`navette.data.cie_names()` and `load_cie_table(*parts)`. The loader accepts
+the original `"CIE"` prefix. `data_path` is removed. The target compiler
+uses the same case-sensitive catalog names for sample and reference
+illuminants and observers. A named illuminant selects the 1 nm variant
+where available.
+
 ## Order
 
 1. #5 Phase 2 (breaking, needs the longest soak).
 2. #4.
 3. Color items 1-4.
 4. Rebench and docs.
-5. Simulate speed-ups, then the 0.12.0 release.
+5. Simulate speed-ups.
+6. Public CIE tables, then the 0.12.0 release.
 
 ## Open decisions
 

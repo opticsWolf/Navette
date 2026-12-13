@@ -62,7 +62,7 @@ Gradient strategy (exact where cheap, FD where not):
   `_dump()` + `TargetCollection.color_targets`; `validate_targets`
   arm natively. Illuminant/observer given as **names** (`"D65"`,
   `"F2"`, `"1931_2deg"`…) resolved by Python from the bundled
-  `src/navette/data/CIE/{cmf,sds}` JSONs into arrays, **or** as
+  `rust/navette/data/CIE/{cmf,sds}` JSONs into arrays, **or** as
   explicit arrays (mirrors the explicit-grid provider rule).
 
 ### C-c. Scalar merit (`merit.rs` arm)

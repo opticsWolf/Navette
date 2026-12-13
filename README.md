@@ -267,11 +267,12 @@ Navette/
 │   ├── structure/            # stacks, architect (native model + thin wrappers)
 │   ├── synthesis/            # needle pipeline driver (native DesignStack)
 │   ├── config/               # native-validated holders, program documents
-│   └── data/CIE/             # bundled reference spectra
+│   └── data/                 # Python access to the embedded CIE catalog
 ├── rust/                     # Rust sources: one engine crate + bindings
 │   ├── navette/              # pure-Rust engine (color/interpolate/materials/
 │   │                         # smatrix/spectralweave/structure modules;
 │   │                         # published as `navette` on crates.io)
+│   │   └── data/CIE/         # canonical CIE reference tables
 │   └── navette-py/           # PyO3 aggregator -> navette._navette (one wheel)
 ├── validation/               # tests, parity, benches, goldens + references (see validation/README.md)
 ├── tools/check_exposure.py   # bidirectional exposure lint (CI)
@@ -279,6 +280,12 @@ Navette/
 ```
 
 ### Install & build
+
+Use `navette.data.cie_names()` to list the bundled CIE tables and
+`navette.data.load_cie_table(key)` to read one as NumPy arrays. The Rust API
+is `navette::color::cie`. Rust consumers can set `default-features = false`
+to omit the catalog while retaining the D65 and CIE 1931 2° defaults.
+See the [CIE data attribution](rust/navette/data/NOTICE).
 
 ```powershell
 # Single aggregated native extension (navette._navette, all engines):

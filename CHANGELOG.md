@@ -19,9 +19,15 @@ All notable changes to Navette are recorded here. Work items reference
 - Color targets accept `reference="white"` for neutral Lab/LCh and
   chromaticity, an optional `reference_illuminant` for chromaticity,
   and a `within` radius for named color distances.
+- The Rust crate embeds the CIE catalog by default. Rust can inspect it
+  through `navette::color::cie`, and Python can list its keys with
+  `navette.data.cie_names()`. Color targets accept names such as `"A"`
+  and `"FL2"` for either illuminant and `"1964_10deg"` for the observer.
 
 ### Breaking
 
+- `navette.data.data_path` was removed. Use
+  `navette.data.load_cie_table(*parts)` to read the embedded CIE tables.
 - `normalization_mode="auto"` now uses raw tolerances for R/T/A/RB/TB/AB
   unless the positive curve spans at least 100× and selects log. Set
   `normalization_mode="linear"` to retain relative weighting.
