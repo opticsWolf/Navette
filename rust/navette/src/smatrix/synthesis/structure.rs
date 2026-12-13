@@ -2378,9 +2378,9 @@ impl DesignStack {
             }
         }
 
-        let rough_vals = crate::smatrix::optics_core::effective_roughness(
+        crate::smatrix::optics_core::apply_effective_roughness_in_place(
             &thicknesses,
-            &rough_vals,
+            &mut rough_vals,
             self.roughness_cap,
         );
         SolverArrays {

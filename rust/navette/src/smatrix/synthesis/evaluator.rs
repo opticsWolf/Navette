@@ -13,7 +13,7 @@
 //! LM over optimize-flagged films with bounds [0, clamp_max], then a
 //! clamp_all(clamp_min, clamp_max) sweep that REMOVES sub-min layers.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use num_complex::Complex64;
 use rayon::prelude::*;
@@ -295,6 +295,50 @@ impl SmatrixContext {
             };
             (Pt { s: s_res, p: p_res }, n_slice, lam, nsin_fi)
         };
+        // Fast path for the common intensity-only simulate (no deposits, no
+        // phase amplitudes, no back-incidence curves): collect 32 bytes/point
+        // (`[Rs, Rp, Ts, Tp]`) instead of 192 bytes/point (`Pt`), cutting
+        // cross-core cache-line traffic 6x in parallel sweeps.
+        if n_par == 0 && !uses_phase && !need.any_back() && !self.spec.uses_differential() {
+            let pts4: Vec<[f64; 4]> = collect_solve_points(na * nw, nl, |k| {
+                let pt = point(k).0;
+                [pt.s.4, pt.p.4, pt.s.6, pt.p.6]
+            });
+            let mut curves: [Option<Arc<[f64]>>; 9] = Default::default();
+            curves[CurveId::Rs.index()] = Some(pts4.iter().map(|p| p[0]).collect());
+            curves[CurveId::Rp.index()] = Some(pts4.iter().map(|p| p[1]).collect());
+            curves[CurveId::Ts.index()] = Some(pts4.iter().map(|p| p[2]).collect());
+            curves[CurveId::Tp.index()] = Some(pts4.iter().map(|p| p[3]).collect());
+            if need.has_intensity(CurveId::Ru) {
+                curves[CurveId::Ru.index()] =
+                    Some(pts4.iter().map(|p| 0.5 * (p[0] + p[1])).collect());
+            }
+            if need.has_intensity(CurveId::Tu) {
+                curves[CurveId::Tu.index()] =
+                    Some(pts4.iter().map(|p| 0.5 * (p[2] + p[3])).collect());
+            }
+            static ONE_F64: OnceLock<Arc<[f64]>> = OnceLock::new();
+            let one = ONE_F64.get_or_init(|| Arc::from([1.0_f64]));
+            return Ok((
+                SimCurves {
+                    angles: self
+                        .sin_theta
+                        .iter()
+                        .map(|&s| Radians::from_checked_sin(s))
+                        .collect(),
+                    wavelengths: self.wavls.as_slice().into(),
+                    total_d: 0.0,
+                    n_front_re: Arc::clone(one),
+                    n_back_re: Arc::clone(one),
+                    curves,
+                    back: Default::default(),
+                    cplx: Default::default(),
+                    cplx_back: Default::default(),
+                },
+                None,
+            ));
+        }
+
         let (pts, deposits) = if n_par == 0 {
             let pts = collect_solve_points(na * nw, nl, |k| point(k).0);
             (pts, None)
@@ -432,7 +476,9 @@ impl SmatrixContext {
                 .collect();
             (total_d, n_front_re, n_back_re)
         } else {
-            (0.0, Arc::from([1.0_f64]), Arc::from([1.0_f64]))
+            static ONE_F64: OnceLock<Arc<[f64]>> = OnceLock::new();
+            let one = ONE_F64.get_or_init(|| Arc::from([1.0_f64]));
+            (0.0, Arc::clone(one), Arc::clone(one))
         };
 
         Ok((

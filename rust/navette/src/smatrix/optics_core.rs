@@ -473,11 +473,10 @@ pub const ROUGHNESS_CAP_RATIO: f64 = 2.0;
 /// into solver input calls this, so all solve paths read the same array.
 /// `ratio <= 0` turns the cap off. When no cap binds, the result is
 /// bit-identical to `rough_vals`.
-pub fn effective_roughness(thicknesses: &[f64], rough_vals: &[f64], ratio: f64) -> Vec<f64> {
-    let mut out = rough_vals.to_vec();
-    let n = out.len().min(thicknesses.len());
+pub fn apply_effective_roughness_in_place(thicknesses: &[f64], rough_vals: &mut [f64], ratio: f64) {
+    let n = rough_vals.len().min(thicknesses.len());
     if ratio <= 0.0 || n < 3 {
-        return out;
+        return;
     }
     for k in 1..n {
         let mut limit = f64::INFINITY;
@@ -488,10 +487,15 @@ pub fn effective_roughness(thicknesses: &[f64], rough_vals: &[f64], ratio: f64) 
             limit = limit.min(thicknesses[k]);
         }
         let cap = limit / ratio;
-        if out[k] > cap {
-            out[k] = cap;
+        if rough_vals[k] > cap {
+            rough_vals[k] = cap;
         }
     }
+}
+
+pub fn effective_roughness(thicknesses: &[f64], rough_vals: &[f64], ratio: f64) -> Vec<f64> {
+    let mut out = rough_vals.to_vec();
+    apply_effective_roughness_in_place(thicknesses, &mut out, ratio);
     out
 }
 
