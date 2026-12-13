@@ -5,6 +5,69 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.12.1] - the two result-changing speed-ups
+
+0.12.1 adds the two performance patches that 0.12.0 left out because
+they change results in the last bits (`docs/perf/README.md`, B1 and B2).
+No API changes.
+
+### Performance
+
+- **4-wide AVX2+FMA kernel (B2).** On x86-64 CPUs with AVX2 and FMA
+  (detected at runtime; other CPUs keep the scalar code), `simulate`
+  sweeps four wavelengths at once through smooth coherent stacks. Rough
+  stacks and partitioned (incoherent) stacks keep the scalar kernel.
+  Grids under 2048 point-layers run the kernel serially, so tiny problems
+  no longer lose time to thread hand-off. The kernel carries the scalar
+  path's numerical guards: a cancellation-free complex square root (the
+  larger component first, the smaller by division), the `EPS_COS` clamp
+  on the p admittance, the `1e-15` flux-factor floor and the `LOG_MIN_SQ`
+  denominator floor. Without them, a pre-release review found up to
+  1.1e-6 error in T on thick weak absorbers at oblique incidence, R > 1
+  and T < 0 under total internal reflection into a weak absorber, and NaN
+  Rp/Tp at an exact critical angle (`docs/perf/2026-12-review-0.12.1-accuracy.md`;
+  regression tests `the_vector_kernel_*`).
+- **`s_left` reuse (B1).** `simulate_with_deposits` takes the point
+  result from the field sweep it already runs instead of a second forward
+  sweep, which speeds up analytic thickness refinement.
+
+Realistic case (24 films, 301 wavelengths, 5 angles, distinct s/p
+targets, dispersive materials), one machine, 1 / 16 / 32 threads:
+
+| | vs 0.12.0 | vs before 0.12 (`07ca063`) |
+|---|---|---|
+| `simulate` | −51 / −26 / −21 % | −76 / −54 / −44 % |
+| refine, analytic Jacobian | −20 / −8 / −6 % | −52 / −43 / −39 % |
+| refine, finite differences | −44 / −34 / −28 % | −76 / −70 / −60 % |
+
+Graded layers gain most (`simulate` −71 % at one thread vs 0.12.0),
+since the alternating-layer reuse of 0.12.0 never applied to them.
+
+### Changed
+
+- Results on smooth stacks move by about 1e-14 relative (merit and
+  R/T; the needle pin's design is the same 5 layers and total thickness
+  to every printed digit). Against a 60-digit reference the vector
+  kernel is as accurate as the scalar one at Brewster and pseudo-Brewster
+  angles, grazing incidence, (frustrated) total internal reflection,
+  surface-plasmon resonance, thick absorbers and Bragg/Fabry-Perot stacks;
+  deep lossless multilayers round about 2x more (1e-10 relative on a
+  41-layer filter peak, 3e-8 nm peak shift). The needle digests and the
+  `oblique_0_35_60` and `normal_rough_absorbing` pins are re-recorded;
+  `oblique_rough_metal` is unchanged. The bench fingerprint is now
+  `62003.29065983721 / e2db154d6946ee40`.
+- `simulate` and `simulate_with_deposits` now agree to 1e-13 in R and T
+  (measured 2.7e-15) instead of bit for bit, since only `simulate` takes
+  the vector kernel. Each path on its own is still deterministic.
+- On AVX2 machines, results now differ in the last bits from machines
+  without AVX2 (e.g. Apple silicon), as they already did between
+  Windows and Linux.
+- `validation/review/lm_check.py` gives its SciPy reference central
+  differences (`jac="3-point"`): with forward differences SciPy stopped
+  anywhere in a flat valley where a film collapses to 0 nm, and the
+  1e-14 shift moved its answer past the 1e-4 nm parity bound while the
+  engine's did not move.
+
 ## [0.12.0] - absolute tolerances, the embedded CIE catalog, bit-exact speed-ups
 
 0.12.0 carries the plan in `docs/plans/release_0_12_plan.md`. Issue #5

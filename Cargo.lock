@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "navette"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ahash",
  "approx",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "navette-py"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ahash",
  "mimalloc",

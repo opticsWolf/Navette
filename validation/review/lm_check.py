@@ -155,8 +155,13 @@ def residual_fn(spec, ctx, stack):
 def run_scipy(spec, wl, angles, layers, names, x0, clamp_max):
     ctx = SmatrixContext(spec, wl, NO_REMOVAL_MIN, clamp_max, angles_deg=angles)
     stack, _ = stack_from_layers(layers, wl, {}, names=names)
+    # Central differences: with SciPy's default forward ("2-point") Jacobian
+    # the oracle's gradient noise (~1e-4 at cost ~1e4) stops it anywhere in
+    # a flat valley, e.g. a film collapsing to the 0 nm bound, so a 1e-14
+    # change in the residuals moved *its* answer past the 1e-4 nm parity
+    # bound while the engine's did not move (0.12.1 accuracy review, Q5).
     sp = least_squares(residual_fn(spec, ctx, stack), np.asarray(x0, float),
-                       method="trf",
+                       jac="3-point", method="trf",
                        bounds=(np.zeros(len(x0)), np.full(len(x0), clamp_max)),
                        xtol=1e-14, ftol=1e-14, gtol=1e-14, max_nfev=20000)
     return sp.x.copy(), float(np.sum(sp.fun ** 2)), sp

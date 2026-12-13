@@ -414,10 +414,80 @@ impl SmatrixContext {
         // (`[Rs, Rp, Ts, Tp]`) instead of 192 bytes/point (`Pt`), cutting
         // cross-core cache-line traffic 6x in parallel sweeps.
         if n_par == 0 && !uses_phase && !need.any_back() && !self.spec.uses_differential() {
-            let pts4: Vec<[f64; 4]> = collect_solve_points(na * nw, nl, |k| {
-                let pt = point(k).0;
-                [pt.s.4, pt.p.4, pt.s.6, pt.p.6]
-            });
+            let mut pts4: Vec<[f64; 4]>;
+            #[cfg(target_arch = "x86_64")]
+            let use_avx2 = partition.is_none()
+                && rough_types[start + 1..=end].iter().all(|&rt| rt == 0)
+                && std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("fma");
+            #[cfg(not(target_arch = "x86_64"))]
+            let use_avx2 = false;
+
+            if use_avx2 {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let n_chunks_w = nw / 4;
+                    let total_chunks = na * n_chunks_w;
+                    pts4 = vec![[0.0f64; 4]; na * nw];
+                    // The 4-wide kernel is fast enough that a tiny grid
+                    // (e.g. 8 films x 61 wavelengths at one angle) loses
+                    // more to the rayon hand-off than it gains; below this
+                    // many point-layers it runs serially. Each chunk is
+                    // computed the same way on either branch.
+                    const AVX2_SERIAL_WORK: usize = 2048;
+                    let solve_chunk = |ci: usize| {
+                        let a = ci / n_chunks_w;
+                        let wc = ci % n_chunks_w;
+                        let w0 = wc * 4;
+                        let lams = [
+                            self.wavls[w0],
+                            self.wavls[w0 + 1],
+                            self.wavls[w0 + 2],
+                            self.wavls[w0 + 3],
+                        ];
+                        unsafe {
+                            crate::smatrix::coherent_block::solve_coherent_block_smooth_x4_avx2(
+                                start,
+                                end,
+                                n_stack_cache,
+                                inv_n_cache,
+                                nl,
+                                w0,
+                                thicknesses,
+                                lams,
+                                self.sin_theta[a],
+                            )
+                        }
+                    };
+                    let chunk_results: Vec<[[f64; 4]; 4]> = if na * nw * nl < AVX2_SERIAL_WORK {
+                        (0..total_chunks).map(solve_chunk).collect()
+                    } else {
+                        collect_solve_points(total_chunks, nl * 4, solve_chunk)
+                    };
+                    for (ci, res4) in chunk_results.iter().enumerate() {
+                        let a = ci / n_chunks_w;
+                        let w0 = (ci % n_chunks_w) * 4;
+                        let base = a * nw + w0;
+                        pts4[base..base + 4].copy_from_slice(res4);
+                    }
+                    for a in 0..na {
+                        for w in (n_chunks_w * 4)..nw {
+                            let k = a * nw + w;
+                            let pt = point(k).0;
+                            pts4[k] = [pt.s.4, pt.p.4, pt.s.6, pt.p.6];
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    pts4 = Vec::new();
+                }
+            } else {
+                pts4 = collect_solve_points(na * nw, nl, |k| {
+                    let pt = point(k).0;
+                    [pt.s.4, pt.p.4, pt.s.6, pt.p.6]
+                });
+            }
             let mut curves: [Option<Arc<[f64]>>; 9] = Default::default();
             curves[CurveId::Rs.index()] = Some(pts4.iter().map(|p| p[0]).collect());
             curves[CurveId::Rp.index()] = Some(pts4.iter().map(|p| p[1]).collect());
@@ -470,9 +540,33 @@ impl SmatrixContext {
             let n_pts = na * nw;
             let mut flat_rows = vec![0.0f64; n_pts * stride];
             let point_with_deposits = |scratch: &mut FieldsScratch, k: usize, row: &mut [f64]| {
-                let (pt, n_slice, lam, nsin_fi) = point(k);
-                match &partition {
-                    None => deposit_row_into(
+                if let Some((blocks, spacers)) = partition.as_ref() {
+                    let (pt, n_slice, lam, nsin_fi) = point(k);
+                    deposit_row_cascade_into(
+                        n_slice,
+                        thicknesses,
+                        rough_vals,
+                        rough_types,
+                        blocks,
+                        spacers,
+                        lam,
+                        nsin_fi,
+                        par_films,
+                        n_par,
+                        with_back,
+                        row,
+                    );
+                    pt
+                } else {
+                    // Derive Pt directly from FieldsScratch's s_left[end],
+                    // skipping the duplicate forward solve_coherent_block pass.
+                    let a = k / nw;
+                    let w = k % nw;
+                    let lam = self.wavls[w];
+                    let span = w * nl..(w + 1) * nl;
+                    let n_slice = &n_stack_cache[span];
+                    let nsin_fi = n_slice[0] * Complex64::new(self.sin_theta[a], 0.0);
+                    let (s_res, p_res) = deposit_row_with_pt_into(
                         scratch,
                         n_slice,
                         thicknesses,
@@ -487,23 +581,9 @@ impl SmatrixContext {
                         with_phase,
                         with_back,
                         row,
-                    ),
-                    Some((blocks, spacers)) => deposit_row_cascade_into(
-                        n_slice,
-                        thicknesses,
-                        rough_vals,
-                        rough_types,
-                        blocks,
-                        spacers,
-                        lam,
-                        nsin_fi,
-                        par_films,
-                        n_par,
-                        with_back,
-                        row,
-                    ),
+                    );
+                    Pt { s: s_res, p: p_res }
                 }
-                pt
             };
             let pts: Vec<Pt> = match solve_grid_min_len(n_pts, nl) {
                 None => {
@@ -727,6 +807,108 @@ fn solve_cascade_dual(
 /// RB = |r_b|² and TB = |t_b|²·f_back. Those factors depend only on the
 /// block's two half-spaces, so they are constant under a film thickness
 /// and ride outside the derivative.
+#[allow(clippy::too_many_arguments)]
+fn deposit_row_with_pt_into(
+    scratch: &mut FieldsScratch,
+    n_slice: &[Complex64],
+    thicknesses: &[f64],
+    rough_vals: &[f64],
+    rough_types: &[i32],
+    start: usize,
+    end: usize,
+    lam: f64,
+    nsin_fi: Complex64,
+    par_films: &[usize],
+    n_par: usize,
+    with_phase: bool,
+    with_back: bool,
+    row: &mut [f64],
+) -> (BlockResult, BlockResult) {
+    let with_phase = with_phase || with_back;
+    let zero_br: BlockResult = (
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    );
+    let mut results = [zero_br, zero_br];
+    let normal_sym = scratch.with_dual_fields(
+        start,
+        end,
+        n_slice,
+        thicknesses,
+        rough_vals,
+        rough_types,
+        lam,
+        nsin_fi,
+        |pol, fields| {
+            let pi = pol as usize;
+            let m = fields.s_left[fields.end];
+            let flux = block_flux_factors_view(fields, pol);
+            let f_fwd = flux[2];
+            results[pi] = (
+                m.0,
+                m.1,
+                m.2,
+                m.3,
+                m.0.norm_sqr(),
+                m.1.norm_sqr() * flux[1],
+                m.2.norm_sqr() * f_fwd,
+                m.3.norm_sqr(),
+            );
+            let r_conj = m.0.conj();
+            let t_conj = m.2.conj();
+            for (kp, &fi) in par_films.iter().enumerate() {
+                let j = fi + 1;
+                let [dr, dt] = if with_back {
+                    let [dr, dtb, dt, drb] = thickness_slopes4_ddz_view(fields, j, lam);
+                    let b = BACK_SLOT;
+                    row[(b + pi) * n_par + kp] = 2.0 * (m.3.conj() * drb).re;
+                    row[(b + 2 + pi) * n_par + kp] = 2.0 * flux[1] * (m.1.conj() * dtb).re;
+                    row[(b + 4 + 2 * pi) * n_par + kp] = drb.re;
+                    row[(b + 5 + 2 * pi) * n_par + kp] = drb.im;
+                    row[(b + 8 + 2 * pi) * n_par + kp] = dtb.re;
+                    row[(b + 9 + 2 * pi) * n_par + kp] = dtb.im;
+                    [dr, dt]
+                } else {
+                    thickness_slopes_ddz_view(fields, j, lam)
+                };
+                row[pi * n_par + kp] = 2.0 * (r_conj * dr).re;
+                row[(2 + pi) * n_par + kp] = 2.0 * f_fwd * (t_conj * dt).re;
+                if with_phase {
+                    row[(4 + 2 * pi) * n_par + kp] = dt.re;
+                    row[(5 + 2 * pi) * n_par + kp] = dt.im;
+                    row[(8 + 2 * pi) * n_par + kp] = dr.re;
+                    row[(9 + 2 * pi) * n_par + kp] = dr.im;
+                }
+            }
+        },
+    );
+    if normal_sym {
+        results[1] = results[0];
+        row.copy_within(0..n_par, n_par);
+        row.copy_within(2 * n_par..3 * n_par, 3 * n_par);
+        if with_phase {
+            row.copy_within(4 * n_par..6 * n_par, 6 * n_par);
+            row.copy_within(8 * n_par..10 * n_par, 10 * n_par);
+        }
+        if with_back {
+            let b = BACK_SLOT;
+            row.copy_within(b * n_par..(b + 1) * n_par, (b + 1) * n_par);
+            row.copy_within((b + 2) * n_par..(b + 3) * n_par, (b + 3) * n_par);
+            row.copy_within((b + 4) * n_par..(b + 6) * n_par, (b + 6) * n_par);
+            row.copy_within((b + 8) * n_par..(b + 10) * n_par, (b + 10) * n_par);
+        }
+    }
+    (results[0], results[1])
+}
+
+/// Reference deposit path: the tests compare the s_left-reuse path against it.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn deposit_row_into(
     scratch: &mut FieldsScratch,
@@ -3377,21 +3559,99 @@ mod tests {
 
         #[test]
         fn the_deposits_do_not_disturb_the_simulated_curves() {
-            // `simulate_with_deposits` shares one sweep with `simulate`; the values
-            // must come back bit-identical, or the fingerprint would depend on
-            // whether a Jacobian was asked for.
+            // `simulate_with_deposits` must return the curves `simulate` does.
+            // Since 0.12.1, `simulate` may take the 4-wide AVX2+FMA kernel on
+            // smooth coherent stacks while the deposit sweep stays scalar, so
+            // the two agree to rounding (FMA, reciprocal-multiply division,
+            // operation order), not bit for bit. Each path on its own is
+            // still deterministic.
             let ctx = ctx3(ar_spec(0.0, 560.0));
             let stack = stack3(118.0, 203.0, 64.0);
-            let plain = ctx.simulate(&stack).unwrap();
-            let (with, _) = ctx.simulate_with_deposits(&stack, &[0, 1, 2]).unwrap();
+            let worst = vector_vs_scalar_worst(&ctx, &stack, &[0, 1, 2]);
+            assert!(worst <= 1e-13, "worst {worst:.3e}");
+            println!("  simulate vs deposits: worst |dR|,|dT| = {worst:.3e}");
+        }
+
+        /// Largest |simulate - simulate_with_deposits| over every R/T curve,
+        /// after checking both are finite and physical (R <= 1, T >= 0).
+        fn vector_vs_scalar_worst(ctx: &SmatrixContext, stack: &DesignStack, par: &[usize]) -> f64 {
+            let plain = ctx.simulate(stack).unwrap();
+            let (with, _) = ctx.simulate_with_deposits(stack, par).unwrap();
+            let mut worst = 0.0f64;
             for id in DEPOSIT_CHANNELS {
                 let a = plain.curve(id).unwrap();
                 let b = with.curve(id).unwrap();
                 assert_eq!(a.len(), b.len());
                 for (x, y) in a.iter().zip(b.iter()) {
-                    assert_eq!(x.to_bits(), y.to_bits(), "{id:?}: {x} vs {y}");
+                    assert!(x.is_finite() && y.is_finite(), "{id:?}: {x} vs {y}");
+                    assert!(*x <= 1.0 + 1e-14 && *x >= -1e-14, "{id:?} unphysical: {x}");
+                    worst = worst.max((x - y).abs());
                 }
             }
+            worst
+        }
+
+        /// One film between two media, on the five-wavelength grid (four
+        /// vector lanes plus one scalar tail point) at a single angle.
+        fn one_film_case(
+            n0: f64,
+            film: (f64, f64, f64),
+            sub: (f64, f64),
+            sin_theta: f64,
+        ) -> (SmatrixContext, DesignStack) {
+            let nw = WLS.len();
+            let mut ambient = LayerSpec::constant("amb", n0, 0.0, 0.0, nw);
+            ambient.optimize = false;
+            ambient.needle = false;
+            let mut substrate = LayerSpec::constant("sub", sub.0, sub.1, 0.0, nw);
+            substrate.optimize = false;
+            substrate.needle = false;
+            let stack = DesignStack::with_films(
+                ambient,
+                substrate,
+                vec![LayerSpec::constant("F", film.0, film.1, film.2, nw)],
+            )
+            .unwrap();
+            let mut spec = MeritSpec::new();
+            demand(&mut spec, angle_of(sin_theta), CurveId::Rs, 0.0);
+            let mut ctx = ctx3(spec);
+            ctx.sin_theta = vec![sin_theta];
+            (ctx, stack)
+        }
+
+        #[test]
+        fn the_vector_kernel_keeps_weak_absorption_at_oblique_incidence() {
+            // A naive complex sqrt loses Im(cos) when |Im| << |Re|, i.e. in
+            // weakly absorbing films at oblique incidence (0.12.1 review: up
+            // to 1.1e-6 in T on a 10 um film with k = 1e-8).
+            let s60 = 60f64.to_radians().sin();
+            for k in [1e-4, 1e-6, 1e-8, 1e-10] {
+                let (ctx, stack) = one_film_case(1.0, (1.5, k, 10_000.0), (1.5, 0.0), s60);
+                let worst = vector_vs_scalar_worst(&ctx, &stack, &[0]);
+                assert!(worst <= 1e-13, "k = {k:e}: worst {worst:.3e}");
+            }
+        }
+
+        #[test]
+        fn the_vector_kernel_stays_physical_under_tir_into_a_weak_absorber() {
+            // Total internal reflection into a weakly absorbing substrate:
+            // the cancellation flipped Re(y) and gave Rs > 1, Ts < 0.
+            let s60 = 60f64.to_radians().sin();
+            for k in [1e-4, 1e-6, 1e-8, 1e-10] {
+                let (ctx, stack) = one_film_case(1.52, (1.46, 0.0, 100.0), (1.0, k), s60);
+                let worst = vector_vs_scalar_worst(&ctx, &stack, &[0]);
+                assert!(worst <= 1e-13, "k = {k:e}: worst {worst:.3e}");
+            }
+        }
+
+        #[test]
+        fn the_vector_kernel_is_finite_at_the_exact_critical_angle() {
+            // n0 sin = n_sub exactly: cos in the substrate is 0, and the
+            // p admittance n / cos needs the same EPS_COS guard as the scalar
+            // path, or Rp and Tp come back NaN on the vector lanes.
+            let (ctx, stack) = one_film_case(1.5, (1.46, 0.0, 100.0), (1.0, 0.0), 1.0 / 1.5);
+            let worst = vector_vs_scalar_worst(&ctx, &stack, &[0]);
+            assert!(worst <= 1e-12, "worst {worst:.3e}");
         }
 
         /// F0.3 (U1): the limit cycle and its absence, on the real

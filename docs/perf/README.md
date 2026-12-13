@@ -15,6 +15,7 @@ on the development machine; those are not in the repository.
 | [2026-12-pass1-item5.md](2026-12-pass1-item5.md) | Pass 1 (`db7c08a`): sqrt/exp fast paths, wavelength-major n and 1/n caches, adaptive parallel split. |
 | [2026-12-pass2.md](2026-12-pass2.md) | Pass 2: why pass 1 fell short, the normal-incidence s = p fast path, compact sweeps, scratch reuse, the LM solver cache. |
 | [2026-12-pass3.md](2026-12-pass3.md) | Pass 3 (`e32579d`): the 17-case realistic matrix, parallel column-major QR, LM optics cache, alternating-layer reuse, and B1/B2 measured on the matrix. |
+| [2026-12-review-0.12.1-accuracy.md](2026-12-review-0.12.1-accuracy.md) | 0.12.1 pre-release accuracy review of B1/B2 against a 60-digit mpmath reference (Brewster, grazing, TIR, SPR, thick absorbers, filters); the four guards B2 had dropped, and why `lm_check.py` failed. |
 
 ## Result of 0.12 (pass 3 report, realistic baseline)
 
@@ -32,9 +33,23 @@ Gains are smallest on graded (inhomogeneous) layers, on very small
 problems at many threads, and for stacks whose neighbouring materials do
 not alternate (the alternating-layer reuse then does not apply).
 
-## Open proposals (not applied; they change results in the last bits)
+## B1 and B2: applied in 0.12.1
 
-Both patches apply to `e32579d` with `git apply`.
+Both change results in the last bits, so 0.12.0 shipped without them;
+0.12.1 applies both, with a serial cut-off of 2048 point-layers on the B2
+path (which fixed the `ext_small` regression: −59 % instead of +61 % at
+32 threads) and re-recorded pins. The bench fingerprint became
+`62003.29065983721 / e2db154d6946ee40`. Before release, an accuracy review
+([2026-12-review-0.12.1-accuracy.md](2026-12-review-0.12.1-accuracy.md))
+found that the B2 patch as measured had dropped four numerical guards of
+the scalar path (cancellation-free complex sqrt, `EPS_COS`, flux floor,
+`LOG_MIN_SQ`); 0.12.1 ships with them restored, which costs about 15 % of
+B2's gain on one thread. Realistic case vs 0.12.0, 1 / 16 / 32 threads:
+`simulate` −51 / −26 / −21 %, analytic refine −20 / −8 / −6 %,
+finite-difference refine −44 / −34 / −28 %. The patch files below are kept
+as the record of what was measured; they no longer apply to the tree.
+
+Both patches applied to `e32579d` with `git apply`.
 
 - **B1, [patches/proposal_b1_sleft_reuse.patch](patches/proposal_b1_sleft_reuse.patch):**
   derive the point result from the field sweep's `s_left` in
@@ -51,7 +66,7 @@ Both patches apply to `e32579d` with `git apply`.
   re-recorded. It needs a higher serial cut-off on tiny grids (the 8 to
   32 thread numbers on `ext_small` got worse).
 
-Recommendation at the end of 0.12 (not yet decided): take up B2 in a
+Recommendation at the end of 0.12 (superseded: both went into 0.12.1): take up B2 in a
 later release together with one deliberate re-pin, and B1 with it.
 
 ## Tried and rejected
@@ -73,7 +88,8 @@ later release together with one deliberate re-pin, and B1 with it.
 - Bit-exactness: the needle pin (`test_needle_pin.py`), the oblique and
   normal-incidence pins (`test_oblique_and_normal_pin.py`), the
   differential tests, and the bench fingerprint
-  `62003.290659837934 / 46dc154d6946ee40`.
+  `62003.29065983721 / e2db154d6946ee40` (0.12.1; `62003.290659837934 /
+  46dc154d6946ee40` through 0.12.0).
 - Noise: differences under 2 to 3 % are code layout unless measured with
   forced alignment (`-C llvm-args=-align-all-functions=6 -C
   llvm-args=-align-all-nofallthru-blocks=5`) and interleaved rounds.

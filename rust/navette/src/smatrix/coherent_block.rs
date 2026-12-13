@@ -1228,6 +1228,490 @@ fn solve_coherent_block_cached(
     (s_res, p_res)
 }
 
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
+    start_idx: usize,
+    end_idx: usize,
+    n_stack_cache: &[Complex64],
+    inv_n_cache: &[Complex64],
+    nl: usize,
+    w0: usize,
+    d_slice: &[f64],
+    lams: [f64; 4],
+    sin_theta: f64,
+) -> [[f64; 4]; 4] {
+    use std::arch::x86_64::*;
+
+    #[inline(always)]
+    unsafe fn load_c4(
+        cache: &[Complex64],
+        nl: usize,
+        w0: usize,
+        layer: usize,
+    ) -> (__m256d, __m256d) {
+        unsafe {
+            let c0 = *cache.get_unchecked(w0 * nl + layer);
+            let c1 = *cache.get_unchecked((w0 + 1) * nl + layer);
+            let c2 = *cache.get_unchecked((w0 + 2) * nl + layer);
+            let c3 = *cache.get_unchecked((w0 + 3) * nl + layer);
+            (
+                _mm256_set_pd(c3.re, c2.re, c1.re, c0.re),
+                _mm256_set_pd(c3.im, c2.im, c1.im, c0.im),
+            )
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn cmul(ar: __m256d, ai: __m256d, br: __m256d, bi: __m256d) -> (__m256d, __m256d) {
+        unsafe {
+            (
+                _mm256_fnmadd_pd(ai, bi, _mm256_mul_pd(ar, br)),
+                _mm256_fmadd_pd(ar, bi, _mm256_mul_pd(ai, br)),
+            )
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn crecip(ar: __m256d, ai: __m256d) -> (__m256d, __m256d) {
+        unsafe {
+            let ns = _mm256_fmadd_pd(ar, ar, _mm256_mul_pd(ai, ai));
+            let small = _mm256_cmp_pd(ns, _mm256_set1_pd(LOG_MIN_SQ), _CMP_LT_OQ);
+            let log_min = _mm256_set1_pd(LOG_MIN);
+            let ar_s = _mm256_blendv_pd(ar, log_min, small);
+            let ai_s = _mm256_blendv_pd(ai, log_min, small);
+            let ns_s = _mm256_blendv_pd(ns, _mm256_set1_pd(2.0 * LOG_MIN_SQ), small);
+            let inv_ns = _mm256_div_pd(_mm256_set1_pd(1.0), ns_s);
+            let neg_zero = _mm256_set1_pd(-0.0);
+            (
+                _mm256_mul_pd(ar_s, inv_ns),
+                _mm256_xor_pd(_mm256_mul_pd(ai_s, inv_ns), neg_zero),
+            )
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn cdiv(ar: __m256d, ai: __m256d, br: __m256d, bi: __m256d) -> (__m256d, __m256d) {
+        unsafe {
+            let (ir, ii) = crecip(br, bi);
+            cmul(ar, ai, ir, ii)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn yp_admittance(
+        nr: __m256d,
+        ni: __m256d,
+        cr: __m256d,
+        ci: __m256d,
+    ) -> (__m256d, __m256d) {
+        unsafe {
+            let sign_mask = _mm256_set1_pd(-0.0);
+            let eps_v = _mm256_set1_pd(EPS_COS);
+            let eps_sq = _mm256_set1_pd(EPS_COS * EPS_COS);
+            let zero = _mm256_setzero_pd();
+            let abs_r = _mm256_andnot_pd(sign_mask, cr);
+            let abs_i = _mm256_andnot_pd(sign_mask, ci);
+            let ns = _mm256_fmadd_pd(cr, cr, _mm256_mul_pd(ci, ci));
+            let small = _mm256_and_pd(
+                _mm256_and_pd(
+                    _mm256_cmp_pd(abs_r, eps_v, _CMP_LT_OQ),
+                    _mm256_cmp_pd(abs_i, eps_v, _CMP_LT_OQ),
+                ),
+                _mm256_cmp_pd(ns, eps_sq, _CMP_LT_OQ),
+            );
+            let cr_s = _mm256_blendv_pd(cr, eps_v, small);
+            let ci_s = _mm256_blendv_pd(ci, zero, small);
+            cdiv(nr, ni, cr_s, ci_s)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn flux_fwd_x4(ry0: __m256d, ry1: __m256d) -> __m256d {
+        unsafe {
+            let zero = _mm256_setzero_pd();
+            let one = _mm256_set1_pd(1.0);
+            let floor = _mm256_set1_pd(1e-15);
+            let ry0_ok = _mm256_cmp_pd(ry0, floor, _CMP_GT_OQ);
+            let ry1_ok = _mm256_cmp_pd(ry1, floor, _CMP_GE_OQ);
+            let num = _mm256_blendv_pd(zero, ry1, ry1_ok);
+            let den = _mm256_blendv_pd(one, ry0, ry0_ok);
+            _mm256_blendv_pd(zero, _mm256_div_pd(num, den), ry0_ok)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn csqrt_forward(vr: __m256d, vi: __m256d) -> (__m256d, __m256d) {
+        unsafe {
+            let zero = _mm256_setzero_pd();
+            let one = _mm256_set1_pd(1.0);
+            let half = _mm256_set1_pd(0.5);
+            let is_real_pos = _mm256_and_pd(
+                _mm256_cmp_pd(vi, zero, _CMP_EQ_OQ),
+                _mm256_cmp_pd(vr, zero, _CMP_GT_OQ),
+            );
+            if _mm256_movemask_pd(is_real_pos) == 0b1111 {
+                return (_mm256_sqrt_pd(vr), zero);
+            }
+            // Scaled magnitude avoids overflow/underflow; computing the larger
+            // root component first (`t = sqrt((|v| + |vr|) / 2)`) and deriving
+            // the smaller via `u = |vi| / (2 * t)` eliminates catastrophic
+            // cancellation when `|vi| << |vr|`.
+            let sign_mask = _mm256_set1_pd(-0.0);
+            let abs_r = _mm256_andnot_pd(sign_mask, vr);
+            let abs_i = _mm256_andnot_pd(sign_mask, vi);
+            let scale = _mm256_max_pd(abs_r, abs_i);
+            let is_zero = _mm256_cmp_pd(scale, zero, _CMP_EQ_OQ);
+            let safe_scale = _mm256_blendv_pd(scale, one, is_zero);
+            let sr = _mm256_div_pd(vr, safe_scale);
+            let si = _mm256_div_pd(vi, safe_scale);
+            let mag = _mm256_mul_pd(
+                safe_scale,
+                _mm256_sqrt_pd(_mm256_fmadd_pd(sr, sr, _mm256_mul_pd(si, si))),
+            );
+            let t = _mm256_sqrt_pd(_mm256_mul_pd(_mm256_add_pd(mag, abs_r), half));
+            let safe_2t = _mm256_blendv_pd(_mm256_add_pd(t, t), one, is_zero);
+            let u = _mm256_div_pd(abs_i, safe_2t);
+
+            // When vr >= 0, (|re|, im) = (t, u); when vr < 0, (|re|, im) = (u, t).
+            // forward_branch ensures Im(cos) >= 0; flip re sign when original vi < 0.
+            let vr_neg = _mm256_cmp_pd(vr, zero, _CMP_LT_OQ);
+            let re_mag = _mm256_blendv_pd(t, u, vr_neg);
+            let im_out = _mm256_blendv_pd(u, t, vr_neg);
+            let neg_vi = _mm256_cmp_pd(vi, zero, _CMP_LT_OQ);
+            let re_out = _mm256_blendv_pd(re_mag, _mm256_xor_pd(re_mag, sign_mask), neg_vi);
+            (re_out, im_out)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn redheffer_x4(
+        raf_r: __m256d,
+        raf_i: __m256d,
+        tab_r: __m256d,
+        tab_i: __m256d,
+        taf_r: __m256d,
+        taf_i: __m256d,
+        rab_r: __m256d,
+        rab_i: __m256d,
+        rbf_r: __m256d,
+        rbf_i: __m256d,
+        tbb_r: __m256d,
+        tbb_i: __m256d,
+        tbf_r: __m256d,
+        tbf_i: __m256d,
+        rbb_r: __m256d,
+        rbb_i: __m256d,
+    ) -> (
+        __m256d,
+        __m256d,
+        __m256d,
+        __m256d,
+        __m256d,
+        __m256d,
+        __m256d,
+        __m256d,
+    ) {
+        unsafe {
+            let one = _mm256_set1_pd(1.0);
+            let (pr, pi) = cmul(rab_r, rab_i, rbf_r, rbf_i);
+            let dr = _mm256_sub_pd(one, pr);
+            let di = _mm256_sub_pd(_mm256_setzero_pd(), pi);
+            let (inv_r, inv_i) = crecip(dr, di);
+
+            let (tr1, ti1) = cmul(tab_r, tab_i, rbf_r, rbf_i);
+            let (tr2, ti2) = cmul(tr1, ti1, taf_r, taf_i);
+            let (tr3, ti3) = cmul(tr2, ti2, inv_r, inv_i);
+            let n_rf_r = _mm256_add_pd(raf_r, tr3);
+            let n_rf_i = _mm256_add_pd(raf_i, ti3);
+
+            let (tb1, tbi1) = cmul(tab_r, tab_i, tbb_r, tbb_i);
+            let (n_tb_r, n_tb_i) = cmul(tb1, tbi1, inv_r, inv_i);
+
+            let (tf1, tfi1) = cmul(tbf_r, tbf_i, taf_r, taf_i);
+            let (n_tf_r, n_tf_i) = cmul(tf1, tfi1, inv_r, inv_i);
+
+            let (rb1, rbi1) = cmul(tbf_r, tbf_i, rab_r, rab_i);
+            let (rb2, rbi2) = cmul(rb1, rbi1, tbb_r, tbb_i);
+            let (rb3, rbi3) = cmul(rb2, rbi2, inv_r, inv_i);
+            let n_rb_r = _mm256_add_pd(rbb_r, rb3);
+            let n_rb_i = _mm256_add_pd(rbb_i, rbi3);
+
+            (
+                n_rf_r, n_rf_i, n_tb_r, n_tb_i, n_tf_r, n_tf_i, n_rb_r, n_rb_i,
+            )
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn cexp_i_beta(br: __m256d, bi: __m256d) -> (__m256d, __m256d) {
+        unsafe {
+            let mut re_arr = [0.0f64; 4];
+            let mut im_arr = [0.0f64; 4];
+            _mm256_storeu_pd(re_arr.as_mut_ptr(), br);
+            _mm256_storeu_pd(im_arr.as_mut_ptr(), bi);
+            let mut pr = [0.0f64; 4];
+            let mut pi = [0.0f64; 4];
+            for k in 0..4 {
+                let bim = im_arr[k].abs();
+                let (s, c) = re_arr[k].sin_cos();
+                if bim == 0.0 {
+                    pr[k] = c;
+                    pi[k] = s;
+                } else {
+                    let e = (-bim).exp();
+                    pr[k] = e * c;
+                    pi[k] = e * s;
+                }
+            }
+            (_mm256_loadu_pd(pr.as_ptr()), _mm256_loadu_pd(pi.as_ptr()))
+        }
+    }
+
+    unsafe {
+        let zero = _mm256_setzero_pd();
+        let one = _mm256_set1_pd(1.0);
+        let two = _mm256_set1_pd(2.0);
+        let neg_zero = _mm256_set1_pd(-0.0);
+        let two_pi_lam = _mm256_set_pd(
+            2.0 * PI / lams[3],
+            2.0 * PI / lams[2],
+            2.0 * PI / lams[1],
+            2.0 * PI / lams[0],
+        );
+
+        let (n0_r, n0_i) = load_c4(n_stack_cache, nl, w0, start_idx);
+        let is_normal = sin_theta == 0.0;
+
+        let (mut s_rf_r, mut s_rf_i) = (zero, zero);
+        let (mut s_tb_r, mut s_tb_i) = (one, zero);
+        let (mut s_tf_r, mut s_tf_i) = (one, zero);
+        let (mut s_rb_r, mut s_rb_i) = (zero, zero);
+
+        if is_normal {
+            let (mut y_curr_r, mut y_curr_i) = (n0_r, n0_i);
+            let y_first_r = y_curr_r;
+            let mut idx = start_idx;
+            while idx < end_idx {
+                let i_next = idx + 1;
+                let (y_next_r, y_next_i) = load_c4(n_stack_cache, nl, w0, i_next);
+                let den_r = _mm256_add_pd(y_curr_r, y_next_r);
+                let den_i = _mm256_add_pd(y_curr_i, y_next_i);
+                let (inv_r, inv_i) = crecip(den_r, den_i);
+                let (r12_r, r12_i) = cmul(
+                    _mm256_sub_pd(y_curr_r, y_next_r),
+                    _mm256_sub_pd(y_curr_i, y_next_i),
+                    inv_r,
+                    inv_i,
+                );
+                let r21_r = _mm256_xor_pd(r12_r, neg_zero);
+                let r21_i = _mm256_xor_pd(r12_i, neg_zero);
+                let (t12_r, t12_i) = cmul(
+                    _mm256_mul_pd(y_curr_r, two),
+                    _mm256_mul_pd(y_curr_i, two),
+                    inv_r,
+                    inv_i,
+                );
+                let (t21_r, t21_i) = cmul(
+                    _mm256_mul_pd(y_next_r, two),
+                    _mm256_mul_pd(y_next_i, two),
+                    inv_r,
+                    inv_i,
+                );
+                (
+                    s_rf_r, s_rf_i, s_tb_r, s_tb_i, s_tf_r, s_tf_i, s_rb_r, s_rb_i,
+                ) = redheffer_x4(
+                    s_rf_r, s_rf_i, s_tb_r, s_tb_i, s_tf_r, s_tf_i, s_rb_r, s_rb_i, r12_r, r12_i,
+                    t21_r, t21_i, t12_r, t12_i, r21_r, r21_i,
+                );
+                if idx + 1 < end_idx {
+                    let d = *d_slice.get_unchecked(i_next);
+                    if d > 1e-12 {
+                        let kd = _mm256_mul_pd(two_pi_lam, _mm256_set1_pd(d));
+                        let (pr, pi) =
+                            cexp_i_beta(_mm256_mul_pd(kd, y_next_r), _mm256_mul_pd(kd, y_next_i));
+                        let (rb1_r, rb1_i) = cmul(s_rb_r, s_rb_i, pr, pi);
+                        (s_rb_r, s_rb_i) = cmul(rb1_r, rb1_i, pr, pi);
+                        (s_tb_r, s_tb_i) = cmul(s_tb_r, s_tb_i, pr, pi);
+                        (s_tf_r, s_tf_i) = cmul(s_tf_r, s_tf_i, pr, pi);
+                    }
+                }
+                y_curr_r = y_next_r;
+                y_curr_i = y_next_i;
+                idx += 1;
+            }
+            let r_sq = _mm256_fmadd_pd(s_rf_r, s_rf_r, _mm256_mul_pd(s_rf_i, s_rf_i));
+            let t_sq = _mm256_fmadd_pd(s_tf_r, s_tf_r, _mm256_mul_pd(s_tf_i, s_tf_i));
+            let f_fwd = flux_fwd_x4(y_first_r, y_curr_r);
+            let t_int = _mm256_mul_pd(t_sq, f_fwd);
+            let mut ra = [0.0f64; 4];
+            let mut ta = [0.0f64; 4];
+            _mm256_storeu_pd(ra.as_mut_ptr(), r_sq);
+            _mm256_storeu_pd(ta.as_mut_ptr(), t_int);
+            return [
+                [ra[0], ra[0], ta[0], ta[0]],
+                [ra[1], ra[1], ta[1], ta[1]],
+                [ra[2], ra[2], ta[2], ta[2]],
+                [ra[3], ra[3], ta[3], ta[3]],
+            ];
+        }
+
+        let (mut p_rf_r, mut p_rf_i) = (zero, zero);
+        let (mut p_tb_r, mut p_tb_i) = (one, zero);
+        let (mut p_tf_r, mut p_tf_i) = (one, zero);
+        let (mut p_rb_r, mut p_rb_i) = (zero, zero);
+
+        let sin_v = _mm256_set1_pd(sin_theta);
+        let nsin_r = _mm256_mul_pd(n0_r, sin_v);
+        let nsin_i = _mm256_mul_pd(n0_i, sin_v);
+        let cos0_r = _mm256_set1_pd((1.0 - sin_theta * sin_theta).max(0.0).sqrt());
+        let cos0_i = zero;
+        let (mut ys_curr_r, mut ys_curr_i) = cmul(n0_r, n0_i, cos0_r, cos0_i);
+        let (mut yp_curr_r, mut yp_curr_i) = yp_admittance(n0_r, n0_i, cos0_r, cos0_i);
+        let ys_first_r = ys_curr_r;
+        let yp_first_r = yp_curr_r;
+
+        let mut idx = start_idx;
+        while idx < end_idx {
+            let i_next = idx + 1;
+            let (n_next_r, n_next_i) = load_c4(n_stack_cache, nl, w0, i_next);
+            let (inv_next_r, inv_next_i) = load_c4(inv_n_cache, nl, w0, i_next);
+            let (rr_r, rr_i) = cmul(nsin_r, nsin_i, inv_next_r, inv_next_i);
+            let (rr2_r, rr2_i) = cmul(rr_r, rr_i, rr_r, rr_i);
+            let (cos_next_r, cos_next_i) =
+                csqrt_forward(_mm256_sub_pd(one, rr2_r), _mm256_sub_pd(zero, rr2_i));
+            let (ys_next_r, ys_next_i) = cmul(n_next_r, n_next_i, cos_next_r, cos_next_i);
+            let (yp_next_r, yp_next_i) = yp_admittance(n_next_r, n_next_i, cos_next_r, cos_next_i);
+
+            let phi = if idx + 1 < end_idx {
+                let d = *d_slice.get_unchecked(i_next);
+                if d > 1e-12 {
+                    let kd = _mm256_mul_pd(two_pi_lam, _mm256_set1_pd(d));
+                    Some(cexp_i_beta(
+                        _mm256_mul_pd(kd, ys_next_r),
+                        _mm256_mul_pd(kd, ys_next_i),
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            // s-pol
+            {
+                let (inv_r, inv_i) = crecip(
+                    _mm256_add_pd(ys_curr_r, ys_next_r),
+                    _mm256_add_pd(ys_curr_i, ys_next_i),
+                );
+                let (r12_r, r12_i) = cmul(
+                    _mm256_sub_pd(ys_curr_r, ys_next_r),
+                    _mm256_sub_pd(ys_curr_i, ys_next_i),
+                    inv_r,
+                    inv_i,
+                );
+                let r21_r = _mm256_xor_pd(r12_r, neg_zero);
+                let r21_i = _mm256_xor_pd(r12_i, neg_zero);
+                let (t12_r, t12_i) = cmul(
+                    _mm256_mul_pd(ys_curr_r, two),
+                    _mm256_mul_pd(ys_curr_i, two),
+                    inv_r,
+                    inv_i,
+                );
+                let (t21_r, t21_i) = cmul(
+                    _mm256_mul_pd(ys_next_r, two),
+                    _mm256_mul_pd(ys_next_i, two),
+                    inv_r,
+                    inv_i,
+                );
+                (
+                    s_rf_r, s_rf_i, s_tb_r, s_tb_i, s_tf_r, s_tf_i, s_rb_r, s_rb_i,
+                ) = redheffer_x4(
+                    s_rf_r, s_rf_i, s_tb_r, s_tb_i, s_tf_r, s_tf_i, s_rb_r, s_rb_i, r12_r, r12_i,
+                    t21_r, t21_i, t12_r, t12_i, r21_r, r21_i,
+                );
+                if let Some((pr, pi)) = phi {
+                    let (rb1_r, rb1_i) = cmul(s_rb_r, s_rb_i, pr, pi);
+                    (s_rb_r, s_rb_i) = cmul(rb1_r, rb1_i, pr, pi);
+                    (s_tb_r, s_tb_i) = cmul(s_tb_r, s_tb_i, pr, pi);
+                    (s_tf_r, s_tf_i) = cmul(s_tf_r, s_tf_i, pr, pi);
+                }
+            }
+            // p-pol
+            {
+                let (inv_r, inv_i) = crecip(
+                    _mm256_add_pd(yp_curr_r, yp_next_r),
+                    _mm256_add_pd(yp_curr_i, yp_next_i),
+                );
+                let (r12_r, r12_i) = cmul(
+                    _mm256_sub_pd(yp_curr_r, yp_next_r),
+                    _mm256_sub_pd(yp_curr_i, yp_next_i),
+                    inv_r,
+                    inv_i,
+                );
+                let r21_r = _mm256_xor_pd(r12_r, neg_zero);
+                let r21_i = _mm256_xor_pd(r12_i, neg_zero);
+                let (t12_r, t12_i) = cmul(
+                    _mm256_mul_pd(yp_curr_r, two),
+                    _mm256_mul_pd(yp_curr_i, two),
+                    inv_r,
+                    inv_i,
+                );
+                let (t21_r, t21_i) = cmul(
+                    _mm256_mul_pd(yp_next_r, two),
+                    _mm256_mul_pd(yp_next_i, two),
+                    inv_r,
+                    inv_i,
+                );
+                (
+                    p_rf_r, p_rf_i, p_tb_r, p_tb_i, p_tf_r, p_tf_i, p_rb_r, p_rb_i,
+                ) = redheffer_x4(
+                    p_rf_r, p_rf_i, p_tb_r, p_tb_i, p_tf_r, p_tf_i, p_rb_r, p_rb_i, r12_r, r12_i,
+                    t21_r, t21_i, t12_r, t12_i, r21_r, r21_i,
+                );
+                if let Some((pr, pi)) = phi {
+                    let (rb1_r, rb1_i) = cmul(p_rb_r, p_rb_i, pr, pi);
+                    (p_rb_r, p_rb_i) = cmul(rb1_r, rb1_i, pr, pi);
+                    (p_tb_r, p_tb_i) = cmul(p_tb_r, p_tb_i, pr, pi);
+                    (p_tf_r, p_tf_i) = cmul(p_tf_r, p_tf_i, pr, pi);
+                }
+            }
+
+            ys_curr_r = ys_next_r;
+            ys_curr_i = ys_next_i;
+            yp_curr_r = yp_next_r;
+            yp_curr_i = yp_next_i;
+            idx += 1;
+        }
+
+        let rs_v = _mm256_fmadd_pd(s_rf_r, s_rf_r, _mm256_mul_pd(s_rf_i, s_rf_i));
+        let rp_v = _mm256_fmadd_pd(p_rf_r, p_rf_r, _mm256_mul_pd(p_rf_i, p_rf_i));
+        let ts_v = _mm256_mul_pd(
+            _mm256_fmadd_pd(s_tf_r, s_tf_r, _mm256_mul_pd(s_tf_i, s_tf_i)),
+            flux_fwd_x4(ys_first_r, ys_curr_r),
+        );
+        let tp_v = _mm256_mul_pd(
+            _mm256_fmadd_pd(p_tf_r, p_tf_r, _mm256_mul_pd(p_tf_i, p_tf_i)),
+            flux_fwd_x4(yp_first_r, yp_curr_r),
+        );
+        let mut rs = [0.0f64; 4];
+        let mut rp = [0.0f64; 4];
+        let mut ts = [0.0f64; 4];
+        let mut tp = [0.0f64; 4];
+        _mm256_storeu_pd(rs.as_mut_ptr(), rs_v);
+        _mm256_storeu_pd(rp.as_mut_ptr(), rp_v);
+        _mm256_storeu_pd(ts.as_mut_ptr(), ts_v);
+        _mm256_storeu_pd(tp.as_mut_ptr(), tp_v);
+        [
+            [rs[0], rp[0], ts[0], tp[0]],
+            [rs[1], rp[1], ts[1], tp[1]],
+            [rs[2], rp[2], ts[2], tp[2]],
+            [rs[3], rp[3], ts[3], tp[3]],
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
