@@ -1,0 +1,66 @@
+                    "back-incidence demand: the exit medium absorbs at {lam} nm \
+                     (k = {k:.3e} > {BACK_EXIT_MAX_K:e}); incidence from inside a \
+                     semi-infinite absorber is undefined, so RB/TB/AB demands \
+                     need a transparent exit medium"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// W3: refuse a spec this evaluator cannot score, before any solve.
+    /// Every door that builds a `SmatrixContext` from user input calls it.
+    pub fn check_spec(spec: &MeritSpec) -> Result<(), String> {
+        spec.check_supported(&Self::provides())
+    }
+
+    /// Simulate the stack on the fixed grid → SimCurves.
+    ///
+    /// Fully-coherent path: block = [0, nl−1) with the substrate as
+    /// half-space. Rs/Rp/Ts/Tp assembled row-major (k = a·nw + w).
+    pub fn simulate(&self, stack: &DesignStack) -> Result<SimCurves, String> {
+        self.simulate_inner(stack, &[], None).map(|(sim, _)| sim)
+    }
+
+    /// `simulate`, reading only environment `env`'s demands for which
+    /// rows to build (D4). The run door has dropped the phase demands of
+    /// every environment with an incoherent plate, so that environment
+    /// solves through the cascade while the others keep their phase rows.
+    pub fn simulate_env(&self, stack: &DesignStack, env: usize) -> Result<SimCurves, String> {
+        self.simulate_inner(stack, &[], Some(env))
+            .map(|(sim, _)| sim)
+    }
+
+    /// Simulate, and on the same sweep read off ∂(curve)/∂(thickness) for the
+    /// films in `par_films` (indices into `stack.films()`, in the optimizer's
+    /// parameter order) — the right half of the analytic Jacobian (R4.5).
+    ///
+    /// The deposits cost one extra `StackFields` decomposition per point and
+    /// polarization, plus O(1) per film: the derivative of a layer's
+    /// thickness is the needle operator with the needle material set to the
+    /// host's own index, where ρ̂ vanishes and τ̂ is the bare propagation
+    /// slope iβ_j. So the whole Jacobian is a constant multiple of one
+    /// simulate, not the 2n of the central-difference path.
+    pub fn simulate_with_deposits(
+        &self,
+        stack: &DesignStack,
+        par_films: &[usize],
+    ) -> Result<(SimCurves, CurveDeposits), String> {
+        if par_films.is_empty() {
+            return Err("simulate_with_deposits: no parameter films".into());
+        }
+        let n_films = stack.films().len();
+        if let Some(&bad) = par_films.iter().find(|&&i| i >= n_films) {
+            return Err(format!("simulate_with_deposits: film {bad} out of range"));
+        }
+        let (sim, dep) = self.simulate_inner(stack, par_films, None)?;
+        dep.ok_or_else(|| "simulate_with_deposits: deposits not produced".to_string())
+            .map(|d| (sim, d))
+    }
+
+    fn simulate_inner(
+        &self,
+        stack: &DesignStack,
+        par_films: &[usize],
+        env: Option<usize>,
+    ) -> Result<(SimCurves, Option<CurveDeposits>), String> {

@@ -1,0 +1,159 @@
+    pub fn solver_arrays(&self) -> SolverArrays {
+        let n_layers = self.total_layer_count();
+        let nw = self.num_wavs;
+
+        let mut n_stack_cache = vec![0.0f64; nw * n_layers * 2];
+        let mut thicknesses = vec![0.0f64; n_layers];
+        let mut incoherent_flags = vec![0i32; n_layers];
+        let mut rough_types = vec![0i32; n_layers];
+        let mut rough_vals = vec![0.0f64; n_layers];
+
+        for (slot, layer) in std::iter::once(&self.ambient)
+            .chain(self.films.iter())
+            .chain(std::iter::once(&self.substrate))
+            .enumerate()
+        {
+            thicknesses[slot] = layer.d_nm;
+            incoherent_flags[slot] = i32::from(!layer.coherent);
+            rough_types[slot] = layer.rough_type;
+            rough_vals[slot] = layer.rough_val;
+            for w in 0..nw {
+                let base = w * n_layers * 2 + slot * 2;
+                n_stack_cache[base] = layer.nk[w].re;
+                n_stack_cache[base + 1] = layer.nk[w].im;
+            }
+        }
+
+        let rough_vals = crate::smatrix::optics_core::effective_roughness(
+            &thicknesses,
+            &rough_vals,
+            self.roughness_cap,
+        );
+        SolverArrays {
+            n_stack_cache,
+            thicknesses,
+            incoherent_flags,
+            rough_types,
+            rough_vals,
+            n_layers: n_layers as i32,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Span helpers
+// ---------------------------------------------------------------------------
+
+/// Index of the span containing `row` in a sorted, contiguous partition.
+/// Row `row` must be covered by `spans` (callers validate); the binary
+/// search exploits the ordering `assert_spans_partition` guarantees.
+pub(crate) fn span_index_of_row(spans: &[Span], row: usize) -> usize {
+    spans.partition_point(|s| s.end <= row)
+}
+
+/// F1.6: the scalability predicate over an explicit row list — the form
+/// the clamp needs (it judges the OLD rows while rebuilding the stack).
+pub(crate) fn span_is_scalable_rows(sp: &Span, films: &[LayerSpec]) -> bool {
+    let bulk = sp.end - sp.bulk_start;
+    bulk >= 2 && (sp.bulk_start..sp.end).all(|r| films[r].optimize)
+}
+
+/// D10: a span is pinned when no bulk row is optimize-flagged (the
+/// interface slice is derived and always pinned, so it does not count).
+/// A pinned span is the user's fixed layer - an incoherent plate, a
+/// background profile, a surround film, a design copy that follows its
+/// primary - and no structural pass (inflate, the clamp sweep) touches it.
+pub(crate) fn span_is_pinned_rows(sp: &Span, films: &[LayerSpec]) -> bool {
+    (sp.bulk_start..sp.end).all(|r| !films[r].optimize)
+}
+
+// ---------------------------------------------------------------------------
+// SpanRecipe + profile refresh (F1.7)
+// ---------------------------------------------------------------------------
+
+/// What one span's re-emission needs (B2) - everything one iteration of
+/// `expand`'s emission loop reads, captured at the door that built the
+/// span. `None` for every plain film, so a stack with no profiled layer
+/// pays one `Vec` of `None` and nothing else.
+///
+/// Per-span refresh is legal because the design path builds `inv =
+/// false` throughout: `expand`'s backwards-rescale branch (entry `k`
+/// rescaling the PREVIOUS span's already-emitted rows) is unreachable
+/// here, so re-emitting span k cannot disturb span k-1. That is a
+/// property of the CALLER, not of the algorithm - `refresh_profiles`
+/// records it as a `debug_assert`.
+///
+/// The recipe rides `DesignStack::recipes`, aligned index-for-index with
+/// `spans` (never a map keyed by `logical` - a second index that
+/// renumbers on `remove_film` is exactly the failure mode F0.1 exists
+/// to prevent). Any mutator that alters a span's ROW SET drops its
+/// recipe to `None` (the affected span keeps its current rows and is
+/// simply never refreshed); spans that only shift keep theirs.
+#[derive(Clone)]
+pub(crate) struct SpanRecipe {
+    /// The carrier as the door rewrote it (flags, interface, roughness,
+    /// gradient spec, inh mode). `thickness` is the CONSTRUCTION value,
+    /// kept for the record; refresh feeds the span's current extent
+    /// through `emit_standalone` directly.
+    pub(crate) layer: crate::structure::Layer,
+    /// The groups map the emission resolves policy through (the
+    /// carrier's own group and, for gradients, each endpoint's).
+    pub(crate) groups: std::sync::Arc<HashMap<String, crate::structure::Group>>,
+    /// The entry's phase-1 spectrum (provider-resolved, group-scaled).
+    pub(crate) bulk_nk: Vec<num_complex::Complex64>,
+    /// Whether the span carries its own interface flag (the design
+    /// path's owner resolves to `Some(k)` - self-owned - or `None`).
+    pub(crate) self_owned: bool,
+    /// The PREVIOUS entry's terminal spectrum - the slice-mix "prev"
+    /// operand. `None` for the stack's first span.
+    pub(crate) prev_eff_nk: Option<Vec<num_complex::Complex64>>,
+    /// The run's provider (gradient endpoints resolve through it).
+    /// Concrete: the design path always builds a `DictProvider`, and a
+    /// trait object here would drag `!Send`/`!Sync` implementors
+    /// (`SpecProvider`'s RefCell cache, the PyO3 shelf) into a stack
+    /// type the LM bounds to `Send + Sync`.
+    pub(crate) provider: std::sync::Arc<crate::structure::DictProvider>,
+    /// The run's wavelength grid (the gradient sublayer rule reads it).
+    pub(crate) wavelengths: Vec<f64>,
+    /// The options the emission ran under (B3: refresh refuses
+    /// `apply_errors: true` rather than re-rolling the ensemble).
+    pub(crate) opts: crate::structure::ExpandOptions,
+    /// The extent the rows currently describe, MEASURED as the sum of the
+    /// span's rows at the last emission. A span whose current sum still
+    /// equals this (bitwise) has not moved since its profile was built -
+    /// refresh skips it, which is what makes refresh at construction a
+    /// bitwise no-op and the rate span's staleness detection exact
+    /// rather than heuristic. Updated after every re-emission to the new
+    /// rows' measured sum, so the next refresh skips it too (one-step
+    /// convergence, no ulp chasing).
+    pub(crate) emitted_total: f64,
+}
+
+impl std::fmt::Debug for SpanRecipe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpanRecipe")
+            .field("layer", &self.layer)
+            .field("bulk_nk.len", &self.bulk_nk.len())
+            .field("self_owned", &self.self_owned)
+            .field("prev_eff_nk", &self.prev_eff_nk.as_ref().map(|v| v.len()))
+            .field("wavelengths", &self.wavelengths)
+            .field("opts", &self.opts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SpanRecipe {
+    /// Whether the recipe's profile is a function of the span's absolute
+    /// thickness (U3) - the spans `refresh_profiles` rebuilds. The rate
+    /// modes: `InhMode::RateCapped` (legacy single-material, delta grows
+    /// with thickness) and `GradientMode::RateCapped` (f grows with
+    /// depth). The fixed modes are scale-free (U3, verified) and are
+    /// left alone.
+    fn is_rate_mode(&self) -> bool {
+        use crate::structure::gradient::{GradientMode, InhMode};
+        if let Some(grad) = &self.layer.gradient {
+            matches!(grad.mode, GradientMode::RateCapped { .. })
+        } else if self.layer.inhomogen {
+            matches!(self.layer.inh_mode, InhMode::RateCapped { .. })
+        } else {
+            // A rate mode on a non-profiled layer is inert (F1.3's

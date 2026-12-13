@@ -1,0 +1,158 @@
+diff --git a/rust/navette/src/smatrix/synthesis/evaluator.rs b/rust/navette/src/smatrix/synthesis/evaluator.rs
+index 2ecfc99..04b077f 100644
+--- a/rust/navette/src/smatrix/synthesis/evaluator.rs
++++ b/rust/navette/src/smatrix/synthesis/evaluator.rs
+@@ -470,9 +470,16 @@ impl SmatrixContext {
+             let n_pts = na * nw;
+             let mut flat_rows = vec![0.0f64; n_pts * stride];
+             let point_with_deposits = |scratch: &mut FieldsScratch, k: usize, row: &mut [f64]| {
+-                let (pt, n_slice, lam, nsin_fi) = point(k);
+-                match &partition {
+-                    None => deposit_row_into(
++                if partition.is_none() {
++                    // Proposal B1: derive Pt directly from FieldsScratch's s_left[end],
++                    // skipping the duplicate forward solve_coherent_block pass.
++                    let a = k / nw;
++                    let w = k % nw;
++                    let lam = self.wavls[w];
++                    let span = w * nl..(w + 1) * nl;
++                    let n_slice = &n_stack_cache[span];
++                    let nsin_fi = n_slice[0] * Complex64::new(self.sin_theta[a], 0.0);
++                    let (s_res, p_res) = deposit_row_with_pt_into(
+                         scratch,
+                         n_slice,
+                         thicknesses,
+@@ -487,8 +494,12 @@ impl SmatrixContext {
+                         with_phase,
+                         with_back,
+                         row,
+-                    ),
+-                    Some((blocks, spacers)) => deposit_row_cascade_into(
++                    );
++                    Pt { s: s_res, p: p_res }
++                } else {
++                    let (pt, n_slice, lam, nsin_fi) = point(k);
++                    let (blocks, spacers) = partition.as_ref().unwrap();
++                    deposit_row_cascade_into(
+                         n_slice,
+                         thicknesses,
+                         rough_vals,
+@@ -501,9 +512,9 @@ impl SmatrixContext {
+                         n_par,
+                         with_back,
+                         row,
+-                    ),
++                    );
++                    pt
+                 }
+-                pt
+             };
+             let pts: Vec<Pt> = match solve_grid_min_len(n_pts, nl) {
+                 None => {
+@@ -727,6 +738,106 @@ fn solve_cascade_dual(
+ /// RB = |r_b|² and TB = |t_b|²·f_back. Those factors depend only on the
+ /// block's two half-spaces, so they are constant under a film thickness
+ /// and ride outside the derivative.
++#[allow(clippy::too_many_arguments)]
++fn deposit_row_with_pt_into(
++    scratch: &mut FieldsScratch,
++    n_slice: &[Complex64],
++    thicknesses: &[f64],
++    rough_vals: &[f64],
++    rough_types: &[i32],
++    start: usize,
++    end: usize,
++    lam: f64,
++    nsin_fi: Complex64,
++    par_films: &[usize],
++    n_par: usize,
++    with_phase: bool,
++    with_back: bool,
++    row: &mut [f64],
++) -> (BlockResult, BlockResult) {
++    let with_phase = with_phase || with_back;
++    let zero_br: BlockResult = (
++        Complex64::new(0.0, 0.0),
++        Complex64::new(0.0, 0.0),
++        Complex64::new(0.0, 0.0),
++        Complex64::new(0.0, 0.0),
++        0.0,
++        0.0,
++        0.0,
++        0.0,
++    );
++    let mut results = [zero_br, zero_br];
++    let normal_sym = scratch.with_dual_fields(
++        start,
++        end,
++        n_slice,
++        thicknesses,
++        rough_vals,
++        rough_types,
++        lam,
++        nsin_fi,
++        |pol, fields| {
++            let pi = pol as usize;
++            let m = fields.s_left[fields.end];
++            let flux = block_flux_factors_view(fields, pol);
++            let f_fwd = flux[2];
++            results[pi] = (
++                m.0,
++                m.1,
++                m.2,
++                m.3,
++                m.0.norm_sqr(),
++                m.1.norm_sqr() * flux[1],
++                m.2.norm_sqr() * f_fwd,
++                m.3.norm_sqr(),
++            );
++            let r_conj = m.0.conj();
++            let t_conj = m.2.conj();
++            for (kp, &fi) in par_films.iter().enumerate() {
++                let j = fi + 1;
++                let [dr, dt] = if with_back {
++                    let [dr, dtb, dt, drb] = thickness_slopes4_ddz_view(fields, j, lam);
++                    let b = BACK_SLOT;
++                    row[(b + pi) * n_par + kp] = 2.0 * (m.3.conj() * drb).re;
++                    row[(b + 2 + pi) * n_par + kp] = 2.0 * flux[1] * (m.1.conj() * dtb).re;
++                    row[(b + 4 + 2 * pi) * n_par + kp] = drb.re;
++                    row[(b + 5 + 2 * pi) * n_par + kp] = drb.im;
++                    row[(b + 8 + 2 * pi) * n_par + kp] = dtb.re;
++                    row[(b + 9 + 2 * pi) * n_par + kp] = dtb.im;
++                    [dr, dt]
++                } else {
++                    thickness_slopes_ddz_view(fields, j, lam)
++                };
++                row[pi * n_par + kp] = 2.0 * (r_conj * dr).re;
++                row[(2 + pi) * n_par + kp] = 2.0 * f_fwd * (t_conj * dt).re;
++                if with_phase {
++                    row[(4 + 2 * pi) * n_par + kp] = dt.re;
++                    row[(5 + 2 * pi) * n_par + kp] = dt.im;
++                    row[(8 + 2 * pi) * n_par + kp] = dr.re;
++                    row[(9 + 2 * pi) * n_par + kp] = dr.im;
++                }
++            }
++        },
++    );
++    if normal_sym {
++        results[1] = results[0];
++        row.copy_within(0..n_par, n_par);
++        row.copy_within(2 * n_par..3 * n_par, 3 * n_par);
++        if with_phase {
++            row.copy_within(4 * n_par..6 * n_par, 6 * n_par);
++            row.copy_within(8 * n_par..10 * n_par, 10 * n_par);
++        }
++        if with_back {
++            let b = BACK_SLOT;
++            row.copy_within(b * n_par..(b + 1) * n_par, (b + 1) * n_par);
++            row.copy_within((b + 2) * n_par..(b + 3) * n_par, (b + 3) * n_par);
++            row.copy_within((b + 4) * n_par..(b + 6) * n_par, (b + 6) * n_par);
++            row.copy_within((b + 8) * n_par..(b + 10) * n_par, (b + 10) * n_par);
++        }
++    }
++    (results[0], results[1])
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn deposit_row_into(
+     scratch: &mut FieldsScratch,
