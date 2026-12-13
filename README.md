@@ -42,18 +42,17 @@ against the numba reference implementation this engine replaced.
 | Batch `unweave_collection` | **1.15-2.29x** faster than before R5.1; still the one path that can trail the reference at extreme key counts | `navette_spectral_bench` |
 | One LM thickness optimize (synthesis), with needle re-fold | **2.1 ms**, re-fold **9.1 %** overhead | `bench_refold` |
 | One needle insertion, AR coating, 61 lambda, 4 -> 26 films | scan **2.2-2.6 ms**; LM re-optimize **19-66 ms** -- the scan is ~4 % of an insertion | `bench_needle_insertion` |
-| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **31-51 % faster** than before the 0.12 speed-up passes and **bit-identical** (1 / 16 / 32 threads: -51 / -42 / -31 %) | `bench_conditions.py` |
-| Analytic / finite-difference thickness refinement, same design | **34-57 % faster**, bit-identical (analytic -38 / -41 / -34 %, finite differences -57 / -54 / -44 %) | `bench_conditions.py` |
+| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **45-80 % faster** than before the 0.12 speed-up passes (1 / 16 / 32 threads: -80 / -57 / -45 %); 0.12.1's AVX2 kernel moves results by ~1e-14 | `bench_conditions.py` |
+| Analytic / finite-difference thickness refinement, same design | **39-78 % faster** (analytic -55 / -43 / -39 %, finite differences -78 / -70 / -62 %) | `bench_conditions.py` |
 | Structure grid assert | **0.9 us** | `bench_grid_assert` |
 
 Two caveats kept deliberately visible: small grids (under ~2 000 points) are
 dispatch-bound and still behind the numba kernel; and in needle synthesis the
 time goes to the thickness re-optimization after each insertion, not to the
-needle scan, so a faster scan would barely move a design run. The 0.12 gains
-are smallest on graded layers, on tiny problems at many threads, and on stacks
-whose neighbouring materials do not alternate (the alternating-layer reuse then
-does not apply); the reports, the 17-case matrix behind those rows and the two
-measured-but-unapplied patches are in [docs/perf/](docs/perf/README.md).
+needle scan, so a faster scan would barely move a design run. Without AVX2 (e.g. Apple
+silicon) the 0.12.1 vector kernel is skipped and the 0.12.0 numbers apply:
+-51 / -42 / -31 % on `simulate`. The reports and the 17-case matrix behind those
+rows are in [docs/perf/](docs/perf/README.md).
 
 ### 3. Partial Coherence Support
 
@@ -402,7 +401,7 @@ builds wheels (Linux/Windows/macOS) and publishes to PyPI (trusted
 publisher) + crates.io (token), leaf crates first.
 
 ```powershell
-maturin build --release   # -> target/wheels/navette-0.12.0-*.whl (single wheel, all engines)
+maturin build --release   # -> target/wheels/navette-0.12.1-*.whl (single wheel, all engines)
 ```
 
 There is a seventh site the gate does not see: the wheel filename in the

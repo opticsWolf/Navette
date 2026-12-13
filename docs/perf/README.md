@@ -32,9 +32,18 @@ Gains are smallest on graded (inhomogeneous) layers, on very small
 problems at many threads, and for stacks whose neighbouring materials do
 not alternate (the alternating-layer reuse then does not apply).
 
-## Open proposals (not applied; they change results in the last bits)
+## B1 and B2: applied in 0.12.1
 
-Both patches apply to `e32579d` with `git apply`.
+Both change results in the last bits, so 0.12.0 shipped without them;
+0.12.1 applies both, with a serial cut-off of 2048 point-layers on the B2
+path (which fixed the `ext_small` regression: −59 % instead of +61 % at
+32 threads) and re-recorded pins. The bench fingerprint became
+`62003.29065983721 / e2db154d6946ee40`. Realistic case vs 0.12.0, 1 / 16 /
+32 threads: `simulate` −57 / −32 / −21 %, analytic refine −22 / −6 / −9 %,
+finite-difference refine −48 / −37 / −31 %. The patch files below are kept
+as the record of what was measured; they no longer apply to the tree.
+
+Both patches applied to `e32579d` with `git apply`.
 
 - **B1, [patches/proposal_b1_sleft_reuse.patch](patches/proposal_b1_sleft_reuse.patch):**
   derive the point result from the field sweep's `s_left` in
@@ -51,7 +60,7 @@ Both patches apply to `e32579d` with `git apply`.
   re-recorded. It needs a higher serial cut-off on tiny grids (the 8 to
   32 thread numbers on `ext_small` got worse).
 
-Recommendation at the end of 0.12 (not yet decided): take up B2 in a
+Recommendation at the end of 0.12 (superseded: both went into 0.12.1): take up B2 in a
 later release together with one deliberate re-pin, and B1 with it.
 
 ## Tried and rejected
@@ -73,7 +82,8 @@ later release together with one deliberate re-pin, and B1 with it.
 - Bit-exactness: the needle pin (`test_needle_pin.py`), the oblique and
   normal-incidence pins (`test_oblique_and_normal_pin.py`), the
   differential tests, and the bench fingerprint
-  `62003.290659837934 / 46dc154d6946ee40`.
+  `62003.29065983721 / e2db154d6946ee40` (0.12.1; `62003.290659837934 /
+  46dc154d6946ee40` through 0.12.0).
 - Noise: differences under 2 to 3 % are code layout unless measured with
   forced alignment (`-C llvm-args=-align-all-functions=6 -C
   llvm-args=-align-all-nofallthru-blocks=5`) and interleaved rounds.

@@ -5,6 +5,51 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.12.1] - the two result-changing speed-ups
+
+0.12.1 adds the two performance patches that 0.12.0 left out because
+they change results in the last bits (`docs/perf/README.md`, B1 and B2).
+No API changes.
+
+### Performance
+
+- **4-wide AVX2+FMA kernel (B2).** On x86-64 CPUs with AVX2 and FMA
+  (detected at runtime; other CPUs keep the scalar code), `simulate`
+  sweeps four wavelengths at once through smooth coherent stacks. Rough
+  stacks and partitioned (incoherent) stacks keep the scalar kernel.
+  Grids under 2048 point-layers run the kernel serially, so tiny problems
+  no longer lose time to thread hand-off.
+- **`s_left` reuse (B1).** `simulate_with_deposits` takes the point
+  result from the field sweep it already runs instead of a second forward
+  sweep, which speeds up analytic thickness refinement.
+
+Realistic case (24 films, 301 wavelengths, 5 angles, distinct s/p
+targets, dispersive materials), one machine, 1 / 16 / 32 threads:
+
+| | vs 0.12.0 | vs before 0.12 (`07ca063`) |
+|---|---|---|
+| `simulate` | −57 / −32 / −21 % | −80 / −57 / −45 % |
+| refine, analytic Jacobian | −22 / −6 / −9 % | −55 / −43 / −39 % |
+| refine, finite differences | −48 / −37 / −31 % | −78 / −70 / −62 % |
+
+Graded layers gain most (`simulate` −76 % at one thread vs 0.12.0),
+since the alternating-layer reuse of 0.12.0 never applied to them.
+
+### Changed
+
+- Results on smooth stacks move by about 1e-14 relative (merit and
+  R/T; the needle pin's design is the same 5 layers and total thickness
+  to every printed digit). The needle digests and the `oblique_0_35_60`
+  and `normal_rough_absorbing` pins are re-recorded; `oblique_rough_metal`
+  is unchanged. The bench fingerprint is now
+  `62003.29065983721 / e2db154d6946ee40`.
+- `simulate` and `simulate_with_deposits` now agree to 1e-12 in R and T
+  (measured 4.4e-13) instead of bit for bit, since only `simulate` takes
+  the vector kernel. Each path on its own is still deterministic.
+- On AVX2 machines, results now differ in the last bits from machines
+  without AVX2 (e.g. Apple silicon), as they already did between
+  Windows and Linux.
+
 ## [0.12.0] - absolute tolerances, the embedded CIE catalog, bit-exact speed-ups
 
 0.12.0 carries the plan in `docs/plans/release_0_12_plan.md`. Issue #5

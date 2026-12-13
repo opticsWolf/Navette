@@ -208,11 +208,14 @@ def _normal_rough_absorbing_digest() -> str:
 
 
 # Recorded on Windows from `db7c08a` (item 5, before pass-2 and pass-3).
+# Re-recorded for 0.12.1 (AVX2+FMA kernel B2, s_left reuse B1): the two
+# smooth-stack digests moved in the last bits; `oblique_rough_metal` did not,
+# since rough stacks keep the scalar kernel.
 RECORDED = {
     "Windows": {
-        "oblique_0_35_60": "eeaaa965cec539f035e4cb2753081f49c49947f0ec35042d722a824dc8abd8ac",
+        "oblique_0_35_60": "c4f0147cd0d17c1ad2c97196799f965b642ec0bee134f7255199e00a9ca09e86",
         "oblique_rough_metal": "51e8880ba5a5346bc8d9d2c3dda46bd7cd68a00ed2477458fefc9e22603dbe3c",
-        "normal_rough_absorbing": "4da71a03f63bafa3395495214c8f35ed4aeb664f1da15ada345d18d29a8665cf",
+        "normal_rough_absorbing": "ffb327ccbe07e30ae941009b2d43d228911c31a35413f3f1c886efeb14d7a84f",
     }
 }
 
