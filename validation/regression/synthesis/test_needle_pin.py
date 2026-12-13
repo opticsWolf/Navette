@@ -206,12 +206,13 @@ def _strip_keys(obj, drop):
 # Linux re-read for keep-best from CI run 48967256904 (``c88d5b9``,
 # ubuntu-24.04, release build; the python and the dependency-floors jobs
 # printed the same digest).
-# Windows re-recorded for issue #5 Phase 2. Bounded `auto` now uses raw
+# Both re-recorded for issue #5 Phase 2: bounded `auto` now uses raw
 # tolerances for the spectral R and T demands, changing the trajectory.
+# Linux from CI run 49060010121 (``45c1a3e``, ubuntu-24.04; the python and
+# the dependency-floors jobs printed the same digest).
 RECORDED_DIGESTS = {
     "Windows": "81d1b4a9f9e7cdbff68ed01347a53013aa3440de5a4bd88b176bcd66d4e42301",
-    # TODO(issue #5): replace the 0.11.0 Linux digest with the Phase 2 digest from CI.
-    "Linux": "5acc227d3b9053e5ddefb400b3cd75e90d3924935acf01d13dc2641ef9d9cf54",
+    "Linux": "3a28c21671108846213083f5c66ad5fb5bfe3b75c989bfd0d8c4133f36b719bd",
 }
 DIGEST = RECORDED_DIGESTS.get(platform.system())
 
