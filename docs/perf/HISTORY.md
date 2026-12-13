@@ -246,6 +246,8 @@ data folders; "commit" rows are in `main` unless a branch is named.
 | 09-11 | `dev` | `c111192` | R5.3: `core_engine` was paying for `Solver::new` (0.6.14); flat index cache, 2 allocations instead of ~40 000 |
 | 09-11 | `dev` | `aed1f53` | R5.2: the derive pass splits across the rayon pool (0.6.15) |
 | 09-11 | `dev` | `e030d9c` | R5.1: what the batch unweave was spending |
+| 09-13 | `dev_feature` | `823b7ab` | C-series review (0.6.44): "a twin written by the same hand as the fix is evidence, not proof" (§12.13) |
+| 09-15 | `dev_multi` | `98ae05e` … `e9484ca` | multi-environment series 0.7.1–0.7.5; its review measures the ×K environment cost for the first time — K = 2 is 1.99/2.14 × K = 1, and the unpinned 11 × reading is an iteration count (§12.12) |
 | 10-18 | `feat/basin-backends` → `review/basin-followups` | `2ee3ed5`, `603c699`, `ac4663d` | Basin backends: feature, termination reasons, timing summary record |
 | 10-28 | `dev` | `605606e` | merit sum in its own never-inlined function |
 | 10-29 | `dev` | `f8c55ef` | two-slope thickness Jacobian, shared s/p field build |
@@ -1186,6 +1188,25 @@ changed results.
 | G4 | AVX2 `crecip` without `LOG_MIN_SQ` | **rejected** by the review | `0/0 = NaN` on poles | AVX2 lanes | **wrong** | §8 |
 | AX | Persistent axis `Arc`s on `SmatrixContext` | **open** — would need an API or invalidation change | — | — | exact | §5.3, §10 |
 
+Earlier eras, same columns. These predate the 0.12 campaign and are recorded so
+the ledger is not silently 0.12-only; "applied" here means *in the 0.12.1 tree*,
+which several of them are, because the code they fixed is still the code under
+the 0.12 passes.
+
+| # | Idea | Status | Effect (fixture) | Threads | Bit | Evidence |
+|---|---|---|---|---|---|---|
+| smx | Dual-polarization solver, inner/wrapper split, `csqrt_fast`/`cexp_fast`, reciprocal precompute, `codegen-units = 1` | applied (smatrix era) | 1.26–1.30× vs Numba dual-pol; s-only 0.88 → 0.93–0.94× | all | ~1e-13 vs Numba | §12.2 |
+| FMA0 | Unconditional `f64::mul_add` contraction | **rejected** (smatrix era) | 0.71× on portable builds (software `fma()`) | 1 T | ~1 ULP | §12.2 |
+| TCN | `target-cpu=native` | **rejected** (smatrix era) | slower on the shared VM; breaks portability | all | — | §12.2 |
+| SER2048 | `SOLVE_PAR_THRESHOLD = 2048`, serial small grids | **rejected** (R5.3) | 2 000 pts 5× slower, 500 pts 1.9× slower | serial | exact | §12.3 |
+| R53a | Flat wav-major `n`/`1/n` caches, `from_wav_major_flat`, lazy `flat_cache` | applied (R5.3, 0.6.14) | 1.4–3.0× (constructor was 1.77–2.24 ms of 2.2–2.5 ms) | all | exact | §12.3 |
+| R53e | Emit into destination buffers inside the parallel map | **rejected** (R5.3) | would save ~0.02 ms (~0.5 %) | parallel | exact | §12.3 |
+| PAUSE | Pause between engines / `NUMBA_THREADING_LAYER=workqueue` | applied as a measurement rule | 1.52 vs 2.00 ms for the same call | 1 T | — | §12.3 |
+| KPIN | Pin the LM iteration count when measuring ×K environments | applied as a measurement rule | 1.99–2.14× (pinned) vs 11× (unpinned) | 1 T | — | §12.12 |
+| SPECT | `xxh3` keys, `DashMap` intern, `Arc<[f64]>` zero-copy frames, LRU/key-map caches | **open** — no measurement anywhere | — | — | — | §12.9 |
+| FITJ | Analytic fit-Jacobian columns (thickness analytic, index left undone) | applied (fit plan) | `coat20` 53 → 18 ms (2.9×), 9.9 evaluations instead of 44 | 32 T and 1 T | exact | §12.15 |
+| EXP | Memoize layer expansion | **rejected** (structure/rust-first plans) | declined as unmeasurable against µs–ms solves | — | exact | §12.15 |
+
 ---
 
 ## 7. What impacted what
@@ -1262,6 +1283,17 @@ by 1.17e-14 relative, which was enough to move scipy's stopping point in
 move by more than 2.5e-8 nm (§5.8). Any future result-changing change should
 expect the same class of test failure, and the right response is to make the
 oracle's finite differences match the engine's, not to loosen the bound.
+
+**Chains inherited from the earlier eras.** Four of the 0.12 outcomes are the
+end of a chain that started before the campaign, and reading them without the
+start makes them look arbitrary:
+
+| Earlier decision | What it forced in 0.12 | Evidence |
+|---|---|---|
+| `f64::mul_add` regressed to 0.71× without a hardware-FMA target (§12.2) | B2 is compiled under `#[target_feature(enable = "fma")]` with runtime detection and ships numerical guards, instead of contracting unconditionally | §4.4, §8 |
+| `target-cpu=native` rejected on portability and noise (§12.2) | every gain had to come from code; the one build-level knob that survived was forced *alignment*, and only as a measurement control | §2.3, §4.2 |
+| A serial small-grid threshold made 2 000 points 5× slower (§12.3) | `SERIAL_WORK`/`WORK_PER_TASK` were tuned, never set high enough to bypass the pool; the fixed-minimum-split prototype was rejected for the same reason | §5.3, §5.4 |
+| roughness factors are per interface and Névot-Croce on a graded span is outside the model (§12.4, §12.10) | no pass traded interface count or sublayer rows for speed; `feat_rough5` keeps the scalar kernel by design | §4.4, §8.4 |
 
 ---
 
@@ -1547,6 +1579,11 @@ report, and no risk of citing a stale copy.
    scalar and keeps 0.12.0 numbers. There is no NEON path and no plan for one.
 10. **The `~2 %` layout sensitivity is unfixed.** It is benign, it is real, and
     it will reappear whenever a feature adds code to the LTO unit.
+11. **No bench for ×K environments.** The only measurement of what an extra
+    environment costs is a pinned-LM session measurement from the 0.7.x review
+    (§12.12), not a test. A real gate wants a bench, and a bench wants
+    `simulate_all` / `merit_multi` exposed on the Python surface (neither is)
+    or a Rust-side harness.
 
 ---
 
@@ -1567,6 +1604,21 @@ Everything cited above, with what it backs. `§` refers to this document.
 | `docs/perf/2026-12-review-0.12.1-accuracy.md` | §5.7, §5.8, §8, §9.4, §9.5 |
 | `docs/perf/patches/proposal_b1_sleft_reuse.patch` | B1 as measured (§5.5, §5.6) |
 | `docs/perf/patches/proposal_b2_avx2_simd.patch` | B2 as measured (§5.4, §5.5) |
+| `docs/plans/smatrix/REVIEW.md` | the smatrix era's ratios, parity bound, rejected FMA and `target-cpu=native` builds (§12.2) |
+| `docs/remediation_plan.md` (R5.1–R5.3) | the 0.6.x performance items, their corrections, and the rule that kept performance out of parity ports (§12.3) |
+| `docs/code_review.md` (§2.1, §3.2) | the complexity hotspots and the confirmed Névot-Croce transmission bug (§12.4) |
+| `docs/forward-golden.md` | 34 cases, tolerances, "a performance change must pass against the baseline unchanged" (§12.5) |
+| `docs/implementation_review_pd.md` (§1.3, §1.6) | bit-exactness by an alternative route, and the independent-oracle precedent (§12.6) |
+| `docs/implementation_review_pb.md` (§3 M5, §5) | the ×K environment cost, and the 11× unpinned reading (§12.12) |
+| `docs/implementation_review_c.md` | "a twin written by the same hand as the fix is evidence, not proof" (§12.13) |
+| `docs/implementation_status.md` | local battery green vs red CI on the needle pin (§12.7) |
+| `docs/basin-backends.md` | the measured backend comparison (§12.8) |
+| `docs/plans/spectralweave-optimization-notes.md` | an optimisation plan with no measurements (§12.9) |
+| `docs/plans/synthesis_open_items.md` | the deferred W3/W5/W6/W7/W8 work that would add per-evaluation cost (§12.14) |
+| `docs/graded-media.md` | Névot-Croce on graded spans, the thin-gradient floor (§12.10) |
+| `docs/physics_review_coherence.md`, `_r2.md` | C1–C7, the accuracy context for the oracle gap (§12.11) |
+| `docs/plans/general_fit_plan.md` | analytic-vs-FD fit Jacobian: 2.9× / 2.2× / 1.9×, same iterations and χ²; DE evaluation counts (§12.15) |
+| `docs/plans/structure_plan.md`, `docs/plans/rust_first_plan.md` | layer-expansion memoization declined as unmeasurable against µs–ms solves (§12.15) |
 | `docs/plans/release_0_12_plan.md` (§4, §5) | the original ~5 % claim, the pass-1 table, the pass-2/3 summary (§5.1, §4.1) |
 | `CHANGELOG.md` (§0.6.13–0.6.15, 0.10.0, 0.11.0, 0.12.0, 0.12.1) | earlier eras (§4.6), the 0.12.x performance sections (§4.5, §8.5) |
 | `README.md` (performance table and `--release` warning) | §2.3, §4.5, §9.3(b) |
@@ -1640,7 +1692,7 @@ them.
 ## 12. The design, review and planning record
 
 Not every performance finding in this repository is a benchmark report.
-Eleven tracked files outside `docs/perf/` carry measurements, rejected
+Seventeen tracked files outside `docs/perf/` carry measurements, rejected
 experiments, or rules that decided what a performance pass was allowed to do,
 and for the eras before the 0.12 campaign they are the *only* evidence. They
 are cited here, not copied into `history-data/`: they are versioned files in
@@ -1869,16 +1921,28 @@ time in ms / residual calls, analytic Jacobian:
 | Upper thickness bound | 0.516 [0.509–0.559] / 7 | 0.581 [0.563–0.602] / 7 | 0.239 [0.231–0.256] / 3 |
 | One-film interior control | 1.54 [1.42–1.68] / 21 | 1.23 [1.17–1.27] / 21 | 0.997 [0.953–1.02] / 17 |
 
+The recorded file behind that table is `history-data/benches__basin_backends.json`
+(140 results, provenance `0.7.27` / `603c699`, `RAYON_NUM_THREADS = 1`, 2
+logical CPUs, 21 repetitions), and it shows why the document's column headers
+have to be read carefully: the "Built-in TRF" column is the `trf` backend
+(2.019 ms median on the two-film case), **not** the `builtin` one, which the
+same file records at 1.833 ms and which the document leaves out. It also
+carries `minpack_lm` (1.727 ms on the same case) and the two `argmin`
+backends, whose medians on the three-film case are 21.45 ms (Gauss–Newton) and
+45.89 ms (trust region) against 1.719 ms for Basin QR LM — an order of
+magnitude, from the same physics and the same build.
+
 Two behavioural findings sit beside the table: from a distant 10 nm start on the
 one-film interior problem, **Basin QR LM saturates at the 1000 nm bound** with
 cost 249.17 — moving inward lowers the cost, so it is not a constrained
 optimum, and the run is reported as `StuckAtBound` at the price of one extra
 residual evaluation; and a Basin 1.15 `NumericalNoProgress` surfaces as
 `Stalled`. For a performance history the reading is narrow but firm: backend
-choice moves end-to-end optimization by tens of percent while doing the same
-work, so a solver speed-up has to be quoted **within** a backend. That is why
-the 0.12 numbers separate `simulate` from 2-iteration refinement, and never
-quote an end-to-end gain against a different optimizer.
+choice moves end-to-end optimization by tens of percent to an order of
+magnitude while doing the same work, so a solver speed-up has to be quoted
+**within** a backend. That is why the 0.12 numbers separate `simulate` from
+2-iteration refinement, and never quote an end-to-end gain against a different
+optimizer.
 
 ### 12.9 `docs/plans/spectralweave-optimization-notes.md` — a plan with no measurements
 
@@ -1933,7 +1997,131 @@ measurement at all, and are cited here only because C7 — the absence of an
 independent incoherent oracle — is the gap that the forward-golden suite
 (§12.5) and the 0.12.1 ablation matrix (§8.1) were built to close.
 
-### 12.12 What the earlier record adds to the 0.12 story
+### 12.12 `docs/implementation_review_pb.md` — the only measurement of what a ×K environment costs
+
+The Phase-B review covers the multi-environment series (0.7.1–0.7.7, `98ae05e`
+… `05370e1`, fork point `2bb57e2`). Its finding **M5** is the one performance
+measurement in that whole line of work, and it exists because a plan gate asked
+for something nobody had measured: gate (c) required "K=2 wall time ≈ 2 ×
+single-solve ± concatenation noise", and round 1 found the second half pinned
+nowhere — not in the DONE section, not in the CHANGELOG, not in a test; the
+bench measures K = 1 only, and the plan's §6 limitation 6 asserts the ×K cost
+as inherent without measuring it.
+
+Measured on 12 films, 61 wavelengths, 2 angles, identical surroundings, **LM
+pinned to one iteration**, best of 9 whole runs, two sessions:
+
+| K | best run | vs K = 1 |
+|---|---|---|
+| 1 (flat path) | 1.748 / 1.713 ms | 1.00 |
+| 2 | 3.484 / 3.661 ms | **1.99 / 2.14** |
+| 3 | 4.918 ms | 2.81 |
+| 4 | 6.104 ms | 3.49 |
+| 6 | 8.712 ms | 4.99 |
+
+So K = 2 is 2 × K = 1 within the noise; beyond that each further environment
+costs 1.31–1.35 ms against 1.71–1.75 ms for the first, about **0.74 × a full
+environment**, because the per-run fixed cost (request JSON, compile, spec)
+amortizes. Nothing superlinear.
+
+The part worth keeping is why the LM has to be pinned. A run left to converge
+answers a different question: the K = 2 residual vector is twice as long, so
+the LM takes a different number of iterations, and K = 1 additionally takes the
+flat path (`envs: if k == 1 { None }`). Measured that way the *same problem*
+reads **11 × K = 1** (42.7 ms → 477.0 ms) — "an iteration count wearing a wall
+clock" — and that number says nothing about the branch. The review records the
+wrong measurement next to the right one because the wrong one is easy to take
+and looks alarming. This is the same class as §5.8 and §12.3's spinning numba
+pool: a ratio that measures the harness, not the change.
+
+Two further numbers from the same series belong in the record because they are
+the bench's own reference band: at 0.7.5 the phases are assemble 131.5 µs,
+simulate 37.5, merit-only 3.3, simulate+merit 40.8, eval 299.8 (against a
+126.2 / 38.9 / 3.6 / 42.5 / 292.0 baseline, +4.2 % on assemble and +2.7 % on
+eval attributed to machine state), and re-measured after the review's edits
+assemble 143.3 µs / simulate 38.8 / merit-only 5.0 / simulate+merit 43.8 / eval
+302.0 — which the review calls *"the same machine-state band"* it recorded
+before the edits. The merit bits are the half that cannot drift for machine
+reasons, and both fingerprints held.
+
+### 12.13 `docs/implementation_review_c.md` — "a twin is evidence, not proof"
+
+The C-series review (0.6.44, `823b7ab`, 2026-09-13) contains no timings at all.
+It is cited here for one methodological sentence, because it is the earliest
+statement of the rule the 0.12.1 accuracy review later applied to the AVX2
+kernel:
+
+> … settled the two behaviour claims with independent probes rather than by
+> reading the twins that ship with the fix (a twin written by the same hand as
+> the fix is evidence, not proof).
+
+Applied to performance, that is why B1 and B2 were compared against the previous
+build *and* against an mpmath/oracle matrix rather than against the tests that
+shipped with them (§8.1), and why the 0.12.1 review's ablations were run as
+separate builds rather than read off the patch (§8.2).
+
+### 12.14 `docs/plans/synthesis_open_items.md` — the work that would have added cost
+
+This plan records what synthesis deferred: **W3** (capability check), **W5**
+(transforms in the needle), **W6** (incoherent synthesis, first cut in that
+change), **W7** (material identity), **W8** (new target types, including
+GDR/T, GDDR/T, TODR/T and FODR/T × s/p), plus D10 (pinned films untouched by
+inflate and the clamp sweep) and the two-notions-of-"total-thickness" debt in
+§1.3. None of it is a speed-up, and that is the point for this history: every
+deferred item on the list *adds* per-evaluation work, and the order-of-work
+section puts correctness ahead of throughput. The one performance-relevant
+follow-up in the same line of work is recorded in §12.12: a real gate for the
+×K cost needs a bench, and a bench wants `simulate_all` / `merit_multi` on the
+Python surface (neither is exposed) or a Rust-side harness. That gap is in §10
+as an open item.
+
+### 12.15 `docs/plans/general_fit_plan.md` — the one plan with an explicit analytic-vs-FD benchmark
+
+This plan replaces finite-difference columns in the fitting Jacobian with analytic
+ones, and unlike almost every other plan in the tree it ships the before/after
+numbers in the same document (`examples/fit_perf.rs`, best of three, 32 threads,
+same iterations and χ² in each row):
+
+| Case | FD | analytic | Speed-up |
+|---|---:|---:|---:|
+| `coat20` (22 free parameters, 453 residuals) | 53 ms | **18 ms** | 2.9× |
+| `coat20` with witness samples | 54 ms | **25 ms** | 2.2× |
+| `coat20` with an nk table | 37 ms | **20 ms** | 1.9× |
+
+Single-threaded, a `coat20` Jacobian costs **9.9 evaluations instead of 44**;
+fits on nk data alone (0.2 ms) are unchanged within 10 %. The document is also
+honest about what the change *cannot* fix: the Sellmeier nk case still hits the
+iteration cap with exact derivatives, because it is ill-conditioned (a B/C
+trade-off), not because the differences were noisy.
+
+Two decisions in it belong in this history because they are performance
+judgements recorded at the time rather than discovered later:
+
+* **Index perturbation columns were left undone, with the cost named.** In
+  `coat20` the two Cauchy `A` columns take four of the Jacobian's ~8
+  evaluations, so they are the largest remaining cost; the plan puts the depth
+  integral over a layer out of scope for that phase instead of pretending the
+  remaining 2.9× is exhausted.
+* **A global stage is judged on evaluations and hit rate, not on wall time.**
+  Native DE (seeded, generated in parallel and collected in order — "same bits
+  on any thread count") is compared against `basin_de` at 16 seeds each: on the
+  phase-4 coating both solve 16/16 and the median evaluations to reach
+  10 × χ²(truth) is 2305 for native DE against basin's 3000; on the rugged case
+  (4× thicker, one curve, budget 4000) native DE solves 11/16 and basin 10/16,
+  with a median best χ² of 35.5× against 46.7× χ²(truth). Reporting
+  deterministic evaluation counts is the same discipline `KPIN` applies in
+  §12.12, applied to a stochastic optimizer.
+
+Two neighbouring plans in the same folder record the opposite outcome — a
+performance idea **declined with a measurement-free but decisive reason**:
+`docs/plans/structure_plan.md` and `docs/plans/rust_first_plan.md` both dismiss
+memoizing layer expansion because it costs "per expansion — unmeasurable against
+µs–ms workloads, no memoization". That is an optimisation rejected *before*
+being built, on the grounds that the work is three orders of magnitude below the
+thing being timed — the earliest appearance of the "size the target first" rule
+that §5.2's forecasts later failed.
+
+### 12.16 What the earlier record adds to the 0.12 story
 
 * **Three dead ends recur, and are recognisable.** A serial threshold for small
   grids (R5.3, 5× slower), a fixed split that ignores the pool (pass 1), and an
