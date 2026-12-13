@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Fit engine, phase 1 (`docs/plans/general_fit_plan.md`): recovery of a
 //! known truth through the public API.
 //!

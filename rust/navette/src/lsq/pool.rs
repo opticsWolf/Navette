@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! lsq::pool — the rayon pool one least-squares run executes on.
 
 /// Threads for one optimizer run up to [`LM_BASE_WORK`]; the pool doubles at

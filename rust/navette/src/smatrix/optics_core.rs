@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Pure-Rust shared primitives for the whole crate: constants, fast complex
 //! kernels, the roughness form factor, the three Redheffer star products, and
 //! the non-uniform spectral differentiation operator.
@@ -71,7 +71,12 @@ pub fn reference_phase(
 /// moves the needle site `argmax` — only the predicted-gain bookkeeping.
 #[inline]
 pub fn reference_wavenumber(wavelength: f64, n_inc_re: f64, theta_inc: Radians) -> f64 {
-    2.0 * std::f64::consts::PI * n_inc_re * theta_inc.cos() / wavelength
+    reference_wavenumber_with_cos(wavelength, n_inc_re, theta_inc.cos())
+}
+
+#[inline]
+pub(crate) fn reference_wavenumber_with_cos(wavelength: f64, n_inc_re: f64, cos_theta: f64) -> f64 {
+    2.0 * std::f64::consts::PI * n_inc_re * cos_theta / wavelength
 }
 
 #[inline(always)]
@@ -104,6 +109,11 @@ pub fn csqrt_fast(z: Complex64) -> Complex64 {
     let b = z.im;
     if a == 0.0 && b == 0.0 {
         return cplx(0.0, 0.0);
+    }
+    if b == 0.0 && a > 0.0 && a <= f64::MAX * 0.5 {
+        // hypot(a, ±0) is a. Doubling a and halving it are both exact
+        // in this range, and dividing b by a positive value keeps its sign.
+        return cplx(a.sqrt(), b);
     }
     let m = a.hypot(b); // |z|, correctly-rounded (accurate, no a^2+b^2 intermediate)
     if a >= 0.0 {
@@ -357,8 +367,13 @@ pub fn sanitize_incident_index(nk: &[Complex64]) -> Option<(Vec<Complex64>, Stri
 /// argument reduction between sine and cosine.
 #[inline(always)]
 pub fn cexp_fast(z: Complex64) -> Complex64 {
-    let e = z.re.exp();
     let (s, c) = z.im.sin_cos();
+    if z.re == 0.0 && z.im.is_finite() {
+        // exp(±0) is exactly 1, so multiplying would preserve these bits,
+        // including the sign of a zero sine. Leave nonfinite inputs alone.
+        return Complex64::new(c, s);
+    }
+    let e = z.re.exp();
     Complex64::new(e * c, e * s)
 }
 
@@ -458,11 +473,14 @@ pub const ROUGHNESS_CAP_RATIO: f64 = 2.0;
 /// into solver input calls this, so all solve paths read the same array.
 /// `ratio <= 0` turns the cap off. When no cap binds, the result is
 /// bit-identical to `rough_vals`.
-pub fn effective_roughness(thicknesses: &[f64], rough_vals: &[f64], ratio: f64) -> Vec<f64> {
-    let mut out = rough_vals.to_vec();
-    let n = out.len().min(thicknesses.len());
+pub(crate) fn apply_effective_roughness_in_place(
+    thicknesses: &[f64],
+    rough_vals: &mut [f64],
+    ratio: f64,
+) {
+    let n = rough_vals.len().min(thicknesses.len());
     if ratio <= 0.0 || n < 3 {
-        return out;
+        return;
     }
     for k in 1..n {
         let mut limit = f64::INFINITY;
@@ -473,10 +491,15 @@ pub fn effective_roughness(thicknesses: &[f64], rough_vals: &[f64], ratio: f64) 
             limit = limit.min(thicknesses[k]);
         }
         let cap = limit / ratio;
-        if out[k] > cap {
-            out[k] = cap;
+        if rough_vals[k] > cap {
+            rough_vals[k] = cap;
         }
     }
+}
+
+pub fn effective_roughness(thicknesses: &[f64], rough_vals: &[f64], ratio: f64) -> Vec<f64> {
+    let mut out = rough_vals.to_vec();
+    apply_effective_roughness_in_place(thicknesses, &mut out, ratio);
     out
 }
 
@@ -656,6 +679,32 @@ pub(crate) fn grad_nonuniform_adjoint(c: &[f64], x: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lossless_fast_paths_preserve_signed_zero_and_sqrt_overflow() {
+        let bits = |z: Complex64| (z.re.to_bits(), z.im.to_bits());
+        for a in [
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            0.125,
+            1.0,
+            f64::MAX * 0.5,
+            f64::MAX,
+        ] {
+            for b in [0.0, -0.0] {
+                let re = ((a.hypot(b) + a) * 0.5).sqrt();
+                let old = cplx(re, b / (2.0 * re));
+                assert_eq!(bits(csqrt_fast(cplx(a, b))), bits(old), "{a:e}, {b:e}");
+            }
+        }
+        for re in [0.0_f64, -0.0] {
+            for im in [0.0_f64, -0.0, f64::from_bits(1), 0.7, -15.0, f64::MAX] {
+                let (s, c) = im.sin_cos();
+                let old = cplx(re.exp() * c, re.exp() * s);
+                assert_eq!(bits(cexp_fast(cplx(re, im))), bits(old), "{re:e}, {im:e}");
+            }
+        }
+    }
 
     #[test]
     fn the_roughness_cap_follows_the_thinner_film() {

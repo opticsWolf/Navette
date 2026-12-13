@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::params — what a fit varies: addresses, bounds, scales, transforms.
 //!
 //! A [`ParamAddr`] names one scalar in a [`FitModel`](super::FitModel) and

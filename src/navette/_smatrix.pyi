@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 # Type stubs for the compiled extension navette._smatrix
 # (submodule of the aggregated navette._navette extension, built from
 # rust/navette-py over the navette Rust crate).
@@ -127,10 +127,13 @@ def core_engine(
     rough_vals: FloatArray,
     coherence_mode: int,
     requested: int,
+    *,
+    cos_theta: FloatArray | None = ...,
 ) -> dict[str, Any]:
     """One-shot solve. `n_stack_cache` is the wav-major interleaved
     `[re, im]` index buffer. Prefer `Solver` when solving the same stack more
-    than once — it keeps the index cache."""
+    than once — it keeps the index cache. Supply `cos_theta` alongside
+    `sin_theta_arr` to preserve incidence precision near grazing."""
     ...
 
 def needle_engine(
@@ -167,6 +170,8 @@ def needle_engine(
     calc_s: bool = ...,
     calc_p: bool = ...,
     host_mask: BoolArray | None = ...,
+    *,
+    cos_theta: FloatArray | None = ...,
 ) -> dict[str, Any]: ...
 def scan_landscape(
     n_stack: ComplexArray,
@@ -410,7 +415,26 @@ class WeightProfile:
     def evaluate(self, x: FloatArray) -> FloatArray: ...
     def to_json(self) -> str: ...
 
-def compile_merit_spec(request_json: str) -> MeritSpec: ...
+def compile_merit_spec(request_json: str) -> MeritSpec:
+    """Compile TargetSet JSON, including color demands.
+
+    Color illuminants accept CIE names such as `A`, `D65`, and `FL2`,
+    using the 1 nm grid when available. Named observers are `1931_2deg`,
+    `1964_10deg`, `2006_2deg`, and `2006_10deg`. Both accept explicit
+    tables. `reference_illuminant` accepts the same names and tables as
+    `illuminant`.
+
+    Color Channels accept `tolerances` as a positive scalar or an array of
+    positive scales with null for ignored channels. Named distances accept
+    a scalar `tolerance`. DeltaE2000 also accepts `kL`, `kC`, and `kH`.
+    `uv76` takes a [u′, v′] reference and supports Channels and DeltaUV.
+    DeltaAB, DeltaE76, and DeltaE2000 accept Lab and LCh.
+    Named distances accept a nonnegative `within` radius. References
+    may be `"white"` with DeltaAB, uv76, or Channels with the appropriate
+    lightness and undefined hue channels ignored. Only uv76 and XyY
+    white references accept an alternate `reference_illuminant`.
+    """
+    ...
 def reference_rotation(
     wavelengths: FloatArray,
     n_inc: float | FloatArray = ...,

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 # Type stubs for the compiled extension navette._fit
 # (submodule of the aggregated navette._navette extension, built from
 # rust/navette-py over navette::fit::doors and navette::fit::request).

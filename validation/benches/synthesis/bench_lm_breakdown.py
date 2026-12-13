@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Benchmark: where a thickness optimization spends its time.
 
 `bench_needle_insertion.py` shows the LM re-optimization is most of a

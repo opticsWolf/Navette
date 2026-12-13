@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/delta_e_76.rs
 //! Delta E 76 – Euclidean distance in CIELAB.
 

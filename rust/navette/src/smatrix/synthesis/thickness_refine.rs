@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! synthesis::thickness_refine — the thickness parameters of the LM
 //! refinement inside needle synthesis, and their analytic Jacobian.
 //!
@@ -6,11 +6,12 @@
 //! total per scalable span. The solvers it hands them to live in
 //! [`crate::lsq`] and know nothing about thicknesses.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::lsq::lm::JacobianSource;
 use crate::smatrix::synthesis::evaluator::SmatrixContext;
-use crate::smatrix::synthesis::structure::DesignStack;
+use crate::smatrix::synthesis::structure::{CachedSolverBase, DesignStack};
 use crate::smatrix::synthesis::thickness_jacobian::assemble_jacobian_mapped;
 
 /// F1.6 (U2/B5): one LM parameter.
@@ -41,6 +42,24 @@ pub(crate) enum ThicknessParam {
 }
 
 impl ThicknessParam {
+    /// Does applying this parameter write film thicknesses and nothing else?
+    ///
+    /// The LM's solver cache ([`CachedSolverBase`]) is built once per
+    /// refinement and holds everything that is NOT a thickness: the
+    /// per-wavelength indices and their reciprocals, the coherence flags,
+    /// the roughness models and raw amplitudes, the roughness cap and the
+    /// layer count. It is sound only while every parameter is geometric.
+    /// A parameter that moves an index (a dispersion coefficient, a
+    /// gradient's endpoint, a mixing fraction), a roughness amplitude or
+    /// the layer count must answer `false`; the refinement then falls back
+    /// to rebuilding the stack on every evaluation. The match is exhaustive
+    /// on purpose: a new variant does not compile until it decides.
+    pub(crate) fn writes_only_thickness(&self) -> bool {
+        match self {
+            ThicknessParam::Row(_) | ThicknessParam::Span { .. } => true,
+        }
+    }
+
     /// The parameter's starting value: the row's thickness, or the span
     /// total D0 the fractions were frozen at.
     pub(crate) fn value0(&self, stack: &DesignStack) -> f64 {
@@ -150,6 +169,35 @@ pub(crate) fn apply_thickness_params(
     Ok(())
 }
 
+/// Write one parameter vector into a flat solver thickness slice (film `i`
+/// lives at solver slot `i + 1`). Matches [`apply_thickness_params`] op for op.
+pub(crate) fn apply_thickness_params_slice(
+    thicknesses: &mut [f64],
+    params: &[ThicknessParam],
+    x: &[f64],
+) -> Result<(), String> {
+    let n_films = thicknesses.len().saturating_sub(2);
+    for (j, p) in params.iter().enumerate() {
+        match p {
+            ThicknessParam::Row(i) => {
+                if *i >= n_films {
+                    return Err(format!("film_idx {} out of range", i));
+                }
+                thicknesses[*i + 1] = x[j];
+            }
+            ThicknessParam::Span { rows, fractions } => {
+                for (&r, &f) in rows.iter().zip(fractions.iter()) {
+                    if r >= n_films {
+                        return Err(format!("film_idx {} out of range", r));
+                    }
+                    thicknesses[r + 1] = f * x[j];
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The analytic Jacobian of one `refine_thicknesses` problem: rebuild the
 /// stack at `x`, take one sweep with deposits, and multiply the two halves.
 ///
@@ -161,8 +209,9 @@ pub(crate) fn apply_thickness_params(
 /// answer they already know.
 pub(crate) struct ThicknessJacobian {
     pub(crate) ctx: SmatrixContext,
-    base_stack: DesignStack,
+    cached: Arc<CachedSolverBase>,
     params: Vec<ThicknessParam>,
+    flat_rows: Vec<usize>,
     n_wav: usize,
     pub(crate) declined: AtomicBool,
 }
@@ -174,10 +223,34 @@ impl ThicknessJacobian {
         params: Vec<ThicknessParam>,
         n_wav: usize,
     ) -> Self {
+        let cached = Arc::new(base_stack.cached_solver_base());
+        Self::with_cached_base(ctx, cached, params, n_wav)
+    }
+
+    pub(crate) fn with_cached_base(
+        ctx: SmatrixContext,
+        cached: Arc<CachedSolverBase>,
+        params: Vec<ThicknessParam>,
+        n_wav: usize,
+    ) -> Self {
+        // The deposits are thickness slopes; a parameter that is not a
+        // thickness has no column here, and the shared cache would be stale.
+        assert!(
+            params.iter().all(ThicknessParam::writes_only_thickness),
+            "ThicknessJacobian: every parameter must be a thickness"
+        );
+        let mut flat_rows = Vec::new();
+        for p in &params {
+            match p {
+                ThicknessParam::Row(i) => flat_rows.push(*i),
+                ThicknessParam::Span { rows, .. } => flat_rows.extend_from_slice(rows),
+            }
+        }
         Self {
             ctx,
-            base_stack,
+            cached,
             params,
+            flat_rows,
             n_wav,
             declined: AtomicBool::new(false),
         }
@@ -197,19 +270,11 @@ impl JacobianSource for ThicknessJacobian {
         if self.ctx.envs.is_some() || self.declined.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let mut st = self.base_stack.clone();
-        apply_thickness_params(&mut st, &self.params, x)?;
-        // The deposits are per FILM ROW (the flat list: each parameter's
-        // rows in parameter order), then the mapped assembly contracts
-        // row columns into parameter columns with the frozen weights.
-        let mut flat_rows = Vec::new();
-        for p in &self.params {
-            match p {
-                ThicknessParam::Row(i) => flat_rows.push(*i),
-                ThicknessParam::Span { rows, .. } => flat_rows.extend_from_slice(rows),
-            }
-        }
-        let (sim, dep) = self.ctx.simulate_with_deposits(&st, &flat_rows)?;
+        let mut thicknesses = self.cached.base_thicknesses.clone();
+        apply_thickness_params_slice(&mut thicknesses, &self.params, x)?;
+        let (sim, dep) =
+            self.ctx
+                .simulate_with_deposits_cached(&self.cached, &thicknesses, &self.flat_rows)?;
         let sens = self
             .ctx
             .spec

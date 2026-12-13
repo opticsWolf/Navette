@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Navette -- Rust Rewrite of Numba-optimized thin-film optical solver
 //!
 //! lsq::lm — bounded Levenberg–Marquardt for film thicknesses.
@@ -436,13 +436,19 @@ where
         }
 
         // ---- factor J once; each λ trial is then a 2n×n solve ----
-        qrj.copy_from_slice(&jac);
         qtr.copy_from_slice(&buf_r);
-        let have_qr = householder_qr_in_place(&mut qrj, &mut qtr, m, n).is_ok();
+        let have_qr = if m >= n {
+            transpose_row_to_col(&jac, &mut qrj, m, n);
+            householder_qr_col_major(&mut qrj, &mut qtr, m, n).is_ok()
+        } else {
+            false
+        };
         if have_qr {
             r_tri.fill(0.0);
             for i in 0..n {
-                r_tri[i * n + i..(i + 1) * n].copy_from_slice(&qrj[i * n + i..(i + 1) * n]);
+                for j in i..n {
+                    r_tri[i * n + j] = qrj[j * m + i];
+                }
             }
         }
 
@@ -733,6 +739,96 @@ fn normal_equation_step(
     solve_symmetric(&a, &neg(jtr), out)
 }
 
+/// Transpose a row-major `rows`×`n` matrix into column-major `n`×`rows`.
+fn transpose_row_to_col(src: &[f64], dst: &mut [f64], rows: usize, n: usize) {
+    if rows * n >= 16_384 && n >= 2 && rayon::current_num_threads() > 1 {
+        dst.par_chunks_exact_mut(rows)
+            .enumerate()
+            .for_each(|(j, col)| {
+                for (i, slot) in col.iter_mut().enumerate() {
+                    *slot = src[i * n + j];
+                }
+            });
+    } else {
+        for j in 0..n {
+            let col = &mut dst[j * rows..(j + 1) * rows];
+            for (i, slot) in col.iter_mut().enumerate() {
+                *slot = src[i * n + j];
+            }
+        }
+    }
+}
+
+/// Column-major Householder QR (`cols` has `n` contiguous columns of length
+/// `rows`), bit-identical to the row-major loop: every dot product and axpy
+/// walks `i in k..rows` in exact ascending order, while disjoint trailing
+/// columns `j in (k + 1)..n` reflect in parallel with stride-1 cache access.
+/// On return, `cols[j * rows + i]` holds `R[i, j]` for `0 <= i <= j < n`.
+fn householder_qr_col_major(
+    cols: &mut [f64],
+    b: &mut [f64],
+    rows: usize,
+    n: usize,
+) -> Result<(), String> {
+    if rows < n {
+        return Err("householder_qr: fewer rows than columns".into());
+    }
+    let use_par = rayon::current_num_threads() > 1;
+    for k in 0..n {
+        let (_, tail) = cols.split_at_mut(k * rows);
+        let (col_k, rest) = tail.split_at_mut(rows);
+        let mut norm_sq = 0.0;
+        for &x in &col_k[k..rows] {
+            norm_sq += x * x;
+        }
+        // `!(x > 0.0)` rejects NaN as well as zero; see the crate-level
+        // clippy note in lib.rs.
+        if !(norm_sq > 0.0) || !norm_sq.is_finite() {
+            return Err("householder_qr: degenerate or non-finite column".into());
+        }
+        let norm = norm_sq.sqrt();
+        let akk = col_k[k];
+        // Reflect away from akk so v[k] is formed without cancellation.
+        let alpha = if akk >= 0.0 { -norm } else { norm };
+        col_k[k] = akk - alpha;
+        let v = &col_k[k..rows];
+        let vtv: f64 = v.iter().map(|&x| x * x).sum();
+        if vtv > 0.0 {
+            let rem_cols = n - (k + 1);
+            let m_k = rows - k;
+            let reflect_col = |chunk: &mut [f64]| {
+                let col_j = &mut chunk[k..rows];
+                let mut s = 0.0;
+                for (&vi, &aij) in v.iter().zip(col_j.iter()) {
+                    s += vi * aij;
+                }
+                let f = 2.0 * s / vtv;
+                for (&vi, aij) in v.iter().zip(col_j.iter_mut()) {
+                    *aij -= f * vi;
+                }
+            };
+            if use_par && rem_cols >= 2 && rem_cols.saturating_mul(m_k) >= 16_384 {
+                rest.par_chunks_exact_mut(rows).for_each(reflect_col);
+            } else {
+                for chunk in rest.chunks_exact_mut(rows) {
+                    reflect_col(chunk);
+                }
+            }
+            let b_tail = &mut b[k..rows];
+            let mut s = 0.0;
+            for (&vi, &bi) in v.iter().zip(b_tail.iter()) {
+                s += vi * bi;
+            }
+            let f = 2.0 * s / vtv;
+            for (&vi, bi) in v.iter().zip(b_tail.iter_mut()) {
+                *bi -= f * vi;
+            }
+        }
+        col_k[k] = alpha;
+    }
+    Ok(())
+}
+
 /// Householder QR of a row-major `rows`×`n` matrix (`rows` >= `n`), in place.
 /// R lands in the upper triangle of the first `n` rows; the same reflections
 /// are applied to `b` (length `rows`), so `b[..n]` becomes the head of Qᵀb.
@@ -748,6 +844,18 @@ pub(crate) fn householder_qr_in_place(
 ) -> Result<(), String> {
     if rows < n {
         return Err("householder_qr: fewer rows than columns".into());
+    }
+    if rows >= 64 && n >= 4 {
+        let mut cols = vec![0.0f64; rows * n];
+        transpose_row_to_col(a, &mut cols, rows, n);
+        householder_qr_col_major(&mut cols, b, rows, n)?;
+        a.fill(0.0);
+        for i in 0..n {
+            for j in i..n {
+                a[i * n + j] = cols[j * rows + i];
+            }
+        }
+        return Ok(());
     }
     let mut v = vec![0.0f64; rows];
     for k in 0..n {

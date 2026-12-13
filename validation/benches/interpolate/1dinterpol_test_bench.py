@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """
 UniSpline Comprehensive Test & Benchmark Suite
 Combines functional tests, cross-implementation deviation checks, and performance 

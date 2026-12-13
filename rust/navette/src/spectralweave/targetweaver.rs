@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Optimization targets and merit evaluation over woven simulation curves.
 //!
 //! A [`TargetWeaver`] owns dedicated frames holding target curves plus
@@ -77,9 +77,9 @@ impl ResolvedNormMode {
     }
 }
 
-/// The normalization modes a target may name. `auto` resolves to `log` or
-/// `linear`; `absolute` resolves to `linear` with `nf = 1`, so tolerances
-/// and band are raw units of the quantity.
+/// The normalization modes a target may name. `auto` tries `log` first;
+/// its fallback is `absolute` for bounded intensities and `linear` otherwise.
+/// `absolute` exports as `linear` with `nf = 1` (raw units).
 pub const NORM_MODES: [&str; 6] = ["auto", "linear", "log", "phase", "complex", "absolute"];
 
 /// Refuse a normalization mode outside [`NORM_MODES`]. `resolve_norm`
@@ -102,10 +102,22 @@ pub(crate) fn is_bounded_intensity(spectral: &str) -> bool {
     matches!(spectral, "R" | "T" | "A" | "RB" | "TB" | "AB")
 }
 
-/// The linear `nf` above which a bounded intensity warns: its curve mean is
+/// Stokes and DOP targets share the linear normalization rule.
+pub(crate) fn is_stokes_label(spectral: &str) -> bool {
+    matches!(
+        spectral,
+        "S0R" | "S1R" | "S2R" | "S3R" | "DOPR" | "S0T" | "S1T" | "S2T" | "S3T" | "DOPT"
+    )
+}
+
+/// The explicit linear `nf` above which a bounded intensity warns: its mean magnitude is
 /// below 0.05, so every tolerance is more than 20x tighter in raw units
 /// than the number written.
 pub const TIGHT_NF: f64 = 20.0;
+
+// Keep relative scaling well below useful optical levels (e.g. 1e-4
+// stopbands), but reject scales at round-off level such as 1e-15.
+const NORM_FLOOR: f64 = 1e-12;
 
 /// One curve's resolved normalization: the mode and factor every point
 /// shares, and whether linear scaling tightened a bounded intensity's
@@ -123,8 +135,8 @@ impl NormResolution {
     pub fn warning(&self, what: &str, spectral: &str) -> Option<String> {
         self.tightened.then(|| {
             format!(
-                "{what}: {spectral} is normalized linearly by its curve mean ({:.3e}), so its \
-                 tolerances are fractions of that mean, {:.0}x tighter in raw {spectral} than \
+                "{what}: {spectral} is normalized linearly by its mean magnitude ({:.3e}), so its \
+                 tolerances are fractions of that magnitude, {:.0}x tighter in raw {spectral} than \
                  the numbers written. Pass normalization_mode=\"absolute\" to read them as raw \
                  {spectral}.",
                 1.0 / self.norm_factor,
@@ -202,14 +214,19 @@ impl TargetWeaver {
     /// resolution would weight each angle by its own magnitude.
     ///
     /// `absolute` is `linear` with `nf = 1`. `spectral` is the curve's
-    /// label; a bounded intensity (R, T, A, RB, TB, AB) that resolves
-    /// linear with `nf >` [`TIGHT_NF`] comes back `tightened`. Any string
+    /// label; a bounded intensity (R, T, A, RB, TB, AB) requested as
+    /// `linear` with `nf >` [`TIGHT_NF`] comes back `tightened`. Relative
+    /// linear scaling requires a mean magnitude of at least `1e-12`. Any string
     /// outside [`NORM_MODES`] reads as `auto`; intake refuses those first
     /// ([`check_norm_mode`]).
-    pub fn resolve_norm(raw_targets: &[f64], mode_str: &str, spectral: &str) -> NormResolution {
+    pub fn resolve_norm(
+        raw_targets: &[f64],
+        mode_str: &str,
+        spectral: &str,
+    ) -> Result<NormResolution, String> {
         let mut t_min = f64::MAX;
         let mut t_max = f64::MIN;
-        let mut t_sum = 0.0;
+        let mut abs_sum = 0.0;
 
         for &v in raw_targets {
             if v < t_min {
@@ -218,14 +235,16 @@ impl TargetWeaver {
             if v > t_max {
                 t_max = v;
             }
-            t_sum += v;
+            abs_sum += v.abs();
         }
 
+        let bounded = is_bounded_intensity(spectral);
         let resolved_mode = match mode_str {
+            "linear" | "absolute" => ResolvedNormMode::Linear,
+            _ if is_stokes_label(spectral) => ResolvedNormMode::Linear,
             "phase" => ResolvedNormMode::Phase,
             "complex" => ResolvedNormMode::Complex,
             "log" => ResolvedNormMode::Log,
-            "linear" | "absolute" => ResolvedNormMode::Linear,
             _ => {
                 // "auto" default: require strictly positive data for log, and >= 100x dynamic range
                 if t_min > 0.0 && (t_max / t_min) >= 100.0 {
@@ -236,32 +255,33 @@ impl TargetWeaver {
             }
         };
 
-        let norm_factor = if mode_str == "absolute" {
+        let absolute = mode_str == "absolute"
+            || (bounded && mode_str != "linear" && resolved_mode == ResolvedNormMode::Linear);
+        let norm_factor = if absolute {
             1.0
         } else {
-            Self::norm_factor_for(&resolved_mode, raw_targets, t_min, t_max, t_sum)
+            let scale = abs_sum / raw_targets.len().max(1) as f64;
+            if resolved_mode == ResolvedNormMode::Linear && scale < NORM_FLOOR {
+                return Err(format!(
+                    "{spectral}: normalization_mode={mode_str:?} resolved to relative linear, \
+                     which requires mean magnitude >= {NORM_FLOOR:e} (got {scale:e}); \
+                     use normalization_mode=\"absolute\" for raw units"
+                ));
+            }
+            Self::norm_factor_for(resolved_mode, raw_targets, scale)
         };
-        let tightened = resolved_mode == ResolvedNormMode::Linear
-            && is_bounded_intensity(spectral)
-            && norm_factor > TIGHT_NF;
-        NormResolution {
+        let tightened = mode_str == "linear" && bounded && norm_factor > TIGHT_NF;
+        Ok(NormResolution {
             mode: resolved_mode,
             norm_factor,
             tightened,
-        }
+        })
     }
 
     /// Normalization factor for a resolved mode (see `resolve_norm`).
-    /// Linear falls back to half-range scaling on zero-mean/cancelling
-    /// data and to raw scale on constant data; log falls back to raw log
-    /// scale on ~= 1 data. Everywhere else this is the legacy formula.
-    fn norm_factor_for(
-        resolved_mode: &ResolvedNormMode,
-        raw_targets: &[f64],
-        t_min: f64,
-        t_max: f64,
-        t_sum: f64,
-    ) -> f64 {
+    /// Linear scales by the mean magnitude. Log falls back to raw log scale
+    /// on ~= 1 data.
+    fn norm_factor_for(resolved_mode: ResolvedNormMode, raw_targets: &[f64], scale: f64) -> f64 {
         match resolved_mode {
             ResolvedNormMode::Phase | ResolvedNormMode::Complex => 1.0,
             ResolvedNormMode::Log => {
@@ -288,14 +308,11 @@ impl TargetWeaver {
                 1.0 / log_scale.max(1e-300)
             }
             ResolvedNormMode::Linear => {
-                let t_avg = (t_sum / raw_targets.len() as f64).abs();
-                let spread = t_max - t_min;
-                let scale = if t_avg <= 1e-9 * spread {
-                    spread / 2.0
+                if scale > 0.0 {
+                    1.0 / scale
                 } else {
-                    t_avg
-                };
-                if scale > 0.0 { 1.0 / scale } else { 1.0 }
+                    1.0
+                }
             }
         }
     }
@@ -317,10 +334,10 @@ impl TargetWeaver {
         weight: f64,
         count_norm: Option<f64>,
         integral: bool,
-    ) -> NormResolution {
+    ) -> Result<NormResolution, String> {
         // Keys are built from `(angle, polarization, spectral)`, so the
         // label sits in the field named `polarisation`.
-        let res = Self::resolve_norm(raw_targets, mode_str, &key.polarisation);
+        let res = Self::resolve_norm(raw_targets, mode_str, &key.polarisation)?;
         self.register_metadata_resolved(
             uid,
             key,
@@ -334,7 +351,7 @@ impl TargetWeaver {
             count_norm,
             integral,
         );
-        res
+        Ok(res)
     }
 
     /// `register_metadata` with a pre-resolved `(mode, factor)` — the
@@ -428,7 +445,7 @@ mod tests {
     #[test]
     fn absolute_is_linear_with_unit_factor() {
         for vals in [[0.0, 0.0], [0.0045, 0.0045], [0.5, 0.9], [1e-15, 1e-15]] {
-            let r = TargetWeaver::resolve_norm(&vals, "absolute", "R");
+            let r = TargetWeaver::resolve_norm(&vals, "absolute", "R").unwrap();
             assert_eq!(r.mode, ResolvedNormMode::Linear);
             assert_eq!(r.norm_factor, 1.0);
             assert!(!r.tightened, "{vals:?}");
@@ -436,45 +453,114 @@ mod tests {
     }
 
     #[test]
-    fn existing_modes_keep_their_factor() {
-        // The label only adds the flag: mode and factor are unchanged.
-        let r = TargetWeaver::resolve_norm(&[0.5, 0.5], "auto", "R");
+    fn bounded_auto_uses_raw_units_unless_log_applies() {
+        let curves: &[&[f64]] = &[
+            &[0.0; 5],
+            &[1e-15; 5],
+            &[0.0045; 5],
+            &[0.5; 5],
+            &[0.0, 0.0, 0.0045, 0.0045, 0.0045],
+        ];
+        let log_curve = [1e-4, 1e-2];
+        for label in ["R", "T", "A", "RB", "TB", "AB"] {
+            for vals in curves {
+                let r = TargetWeaver::resolve_norm(vals, "auto", label).unwrap();
+                assert_eq!((r.mode, r.norm_factor), (ResolvedNormMode::Linear, 1.0));
+                assert!(!r.tightened);
+            }
+            let r = TargetWeaver::resolve_norm(&log_curve, "auto", label).unwrap();
+            assert_eq!(r.mode, ResolvedNormMode::Log);
+            assert_eq!(
+                r,
+                TargetWeaver::resolve_norm(&log_curve, "log", label).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_linear_refuses_below_floor() {
+        for level in [0.0, 1e-15, NORM_FLOOR.next_down()] {
+            let err = TargetWeaver::resolve_norm(&[level], "linear", "R").unwrap_err();
+            assert!(err.contains("\"absolute\""), "{err}");
+        }
+        let r = TargetWeaver::resolve_norm(&[NORM_FLOOR], "linear", "R").unwrap();
+        assert_eq!(r.norm_factor, 1.0 / NORM_FLOOR);
+    }
+
+    #[test]
+    fn auto_relative_linear_uses_the_same_floor_as_explicit_linear() {
+        // Dispersion uses phase when forced by the high-level target API.
+        // This exercises its label when passed to the resolver as auto.
+        for label in ["S1R", "DiattR", "RatioR", "GDDR"] {
+            for level in [0.0, 1e-15, NORM_FLOOR.next_down()] {
+                for mode in ["auto", "linear"] {
+                    let err = TargetWeaver::resolve_norm(&[level], mode, label).unwrap_err();
+                    assert!(err.contains(&format!("normalization_mode={mode:?}")));
+                    assert!(err.contains("mean magnitude >= 1e-12"), "{err}");
+                    assert!(err.contains(&format!("(got {level:e})")), "{err}");
+                    assert!(err.contains("normalization_mode=\"absolute\""), "{err}");
+                }
+                let absolute = TargetWeaver::resolve_norm(&[level], "absolute", label).unwrap();
+                assert_eq!(
+                    (absolute.mode, absolute.norm_factor),
+                    (ResolvedNormMode::Linear, 1.0)
+                );
+            }
+            let auto = TargetWeaver::resolve_norm(&[NORM_FLOOR], "auto", label).unwrap();
+            let linear = TargetWeaver::resolve_norm(&[NORM_FLOOR], "linear", label).unwrap();
+            assert_eq!(auto, linear, "{label}");
+            assert_eq!(
+                (auto.mode, auto.norm_factor),
+                (ResolvedNormMode::Linear, 1.0 / NORM_FLOOR)
+            );
+        }
+    }
+
+    #[test]
+    fn linear_uses_mean_magnitude_on_signed_curves() {
+        for label in ["S1R", "DiattR"] {
+            for (last, scale) in [(1.0, 1.0), (1.001, 1.00025), (1.1, 1.025)] {
+                let r =
+                    TargetWeaver::resolve_norm(&[-1.0, -1.0, 1.0, last], "auto", label).unwrap();
+                assert_eq!(r.mode, ResolvedNormMode::Linear);
+                assert!((r.norm_factor - 1.0 / scale).abs() <= f64::EPSILON);
+            }
+        }
+        let r = TargetWeaver::resolve_norm(&[0.5; 2], "auto", "RatioR").unwrap();
         assert_eq!((r.mode, r.norm_factor), (ResolvedNormMode::Linear, 2.0));
-        let r = TargetWeaver::resolve_norm(&[0.0, 0.0], "linear", "R");
-        assert_eq!((r.mode, r.norm_factor), (ResolvedNormMode::Linear, 1.0));
-        let r = TargetWeaver::resolve_norm(&[1e-4, 0.99], "auto", "T");
-        assert_eq!(r.mode, ResolvedNormMode::Log);
-        assert!(!r.tightened);
     }
 
     #[test]
     fn tightened_only_for_bounded_intensities_past_the_threshold() {
         let low = [0.0045, 0.0045];
         for label in ["R", "T", "A", "RB", "TB", "AB"] {
-            for mode in ["auto", "linear"] {
-                let r = TargetWeaver::resolve_norm(&low, mode, label);
-                assert!(r.tightened, "{label} {mode}");
-                let w = r.warning("spectral[0]", label).unwrap();
-                assert!(w.contains("absolute") && w.contains("222x"), "{w}");
-                assert!(w.is_ascii());
+            let r = TargetWeaver::resolve_norm(&low, "linear", label).unwrap();
+            assert!(r.tightened, "{label}");
+            let w = r.warning("spectral[0]", label).unwrap();
+            assert!(w.contains("absolute") && w.contains("222x"), "{w}");
+            assert!(w.is_ascii());
+            for mode in ["auto", "absolute", "log", "phase", "complex"] {
+                let r = TargetWeaver::resolve_norm(&low, mode, label).unwrap();
+                assert!(r.warning("spectral[0]", label).is_none(), "{label} {mode}");
             }
         }
         // Unbounded or signed labels, and levels at or above 0.05, stay quiet.
-        assert!(!TargetWeaver::resolve_norm(&low, "auto", "S1R").tightened);
-        assert!(!TargetWeaver::resolve_norm(&low, "auto", "RatioR").tightened);
-        assert!(!TargetWeaver::resolve_norm(&[0.05, 0.05], "auto", "R").tightened);
-        assert!(TargetWeaver::resolve_norm(&[0.049, 0.049], "auto", "R").tightened);
-        // The all-zero curve resolves nf = 1 and is not tightened.
-        assert!(!TargetWeaver::resolve_norm(&[0.0, 0.0], "auto", "R").tightened);
+        for label in ["S1R", "RatioR"] {
+            assert!(
+                !TargetWeaver::resolve_norm(&low, "linear", label)
+                    .unwrap()
+                    .tightened
+            );
+        }
         assert!(
-            TargetWeaver::resolve_norm(&low, "auto", "R")
-                .warning("x", "R")
-                .is_some()
+            !TargetWeaver::resolve_norm(&[0.05; 2], "linear", "R")
+                .unwrap()
+                .tightened
         );
         assert!(
-            TargetWeaver::resolve_norm(&[0.5], "auto", "R")
-                .warning("x", "R")
-                .is_none()
+            TargetWeaver::resolve_norm(&[0.049; 2], "linear", "R")
+                .unwrap()
+                .tightened
         );
     }
 
@@ -492,18 +578,20 @@ mod tests {
     fn absolute_reads_tolerance_and_band_in_raw_units() {
         let tw = TargetWeaver::new(4, 1e-12);
         let key = OpticalKey::from((0.0, "u".to_string(), "R".to_string()));
-        let res = tw.register_metadata(
-            7,
-            key.clone(),
-            &[0.0045, 0.0045],
-            &[0.005, 0.005],
-            TargetKind::Range,
-            "absolute",
-            &[0.002, 0.002],
-            1.0,
-            None,
-            false,
-        );
+        let res = tw
+            .register_metadata(
+                7,
+                key.clone(),
+                &[0.0045, 0.0045],
+                &[0.005, 0.005],
+                TargetKind::Range,
+                "absolute",
+                &[0.002, 0.002],
+                1.0,
+                None,
+                false,
+            )
+            .unwrap();
         assert!(!res.tightened);
         let meta = tw.target_metadata.read();
         let e = &meta[&7].entries[&key];

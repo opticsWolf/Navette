@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::global — a population search over a stage's box (plan §3.8.3).
 //!
 //! A `global` stage hands χ² of its free parameters to a derivative-free

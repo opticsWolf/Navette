@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Fit engine, phases 6 and 7 (`docs/plans/general_fit_plan.md`): the
 //! `global` stage. The phase-4 coating (H L H L, four thicknesses and two
 //! index factors free) from starts drawn at random over a 0.5-1.8×

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 # Navette project metadata.
 
 from typing import Final
@@ -9,9 +9,9 @@ __description__: Final[str] = (
   "A high-performance optical engine utilizing a Scattering Matrix "
   "algorithm for stable simulation of light in stratified media."
 )
-__version__: Final[str] = "0.11.0"
+__version__: Final[str] = "0.12.0"
 __author__: Final[str] = "opticsWolf"
-__license__: Final[str] = "LGPL-3.0-or-later"
+__license__: Final[str] = "MPL-2.0"
 __copyright__: Final[str] = "Copyright (c) 2026 opticsWolf"
 
 

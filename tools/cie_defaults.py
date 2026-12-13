@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Shared extraction of the embedded color defaults (stdlib only).
 
 Single source of column knowledge for `extract_cie_defaults.py` (writes
@@ -10,8 +10,8 @@ import json
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CIE = ROOT / "src" / "navette" / "data" / "CIE"
 DATA = ROOT / "rust" / "navette" / "data"
+CIE = DATA / "CIE"
 
 
 def _values(path: pathlib.Path, column: str) -> list:

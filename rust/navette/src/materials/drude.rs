@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Drude and Drude–Lorentz dispersion models.
 //!
 //! Drude:          ε = ε∞ − ωp² / (E² + i·γ·E)

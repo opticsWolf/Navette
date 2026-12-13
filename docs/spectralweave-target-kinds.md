@@ -92,45 +92,44 @@ back face, and the run's substrate is the medium behind the plate.
 
 ## Normalization strategy (verified)
 
-Each target curve is self-normalized at ingestion so heterogeneous
-quantities (R ~ 1, weak T ~ 0.01, phases in radians) contribute comparably:
-values are scaled to O(1), the sim is scaled identically, and the residual
-is divided by the **raw** tolerance. Consequences:
+Each target curve resolves its normalization at ingestion. The target and
+simulation use the same transform and factor, and the residual is divided
+by the supplied tolerance.
 
 | mode | norm_factor | scaled values | tolerance means |
 |---|---|---|---|
-| `linear` | $1/\|mean\|$ | raw·nf | **fraction of the curve mean** |
+| `linear` | $1/\operatorname{mean}(\lvert t\rvert)$ | raw·nf | **fraction of the mean target magnitude** |
 | `log` | $1/mean(\|log_{10}\|)$ | log₁₀·nf | fraction of the mean log magnitude |
 | `phase` | $1$ | raw (radians) | absolute radians |
 | `complex` | $1$ | raw (no normalization) | raw units |
 | `absolute` | $1$ | raw (resolves as `linear`) | **raw units** of the quantity |
-| `auto` | log iff all-positive and max/min ≥ 100×, else linear | — | — |
+| `auto` | log if all-positive and max/min ≥ 100×; otherwise absolute for R/T/A/RB/TB/AB, linear for other labels | — | — |
 
-So `tolerances=[0.05]` on an R ~ 0.5 curve is an effective absolute window
-of 0.025 (5% of the mean) — tolerances are **relative to the curve level**,
-not absolute, except in phase/complex/absolute modes. Any other mode
-string is refused at intake (it used to resolve as `auto`).
+With the default `auto`, `tolerances=0.005` gives a raw window of ±0.005
+at R = 0, 1e-15, 0.0045 or 0.5, and at every point of
+`[0, 0, 0.0045, 0.0045, 0.0045]`. Strictly positive high-dynamic-range
+curves still use log. Set `normalization_mode="linear"` to retain relative
+weighting for a non-negative curve above the `1e-12` floor. At R = 0.0045
+this gives a raw window of ±2.25e-5.
 
-**Small levels.** The level is the curve mean, so a low curve tightens its
-tolerances by the same factor. At `tolerances=0.005` (default `auto`, so
-`linear`):
+Relative linear normalization refuses a mean magnitude below `1e-12`,
+whether it was requested explicitly or selected by `auto` for a label
+outside R/T/A/RB/TB/AB, and the error names `"absolute"`. The floor
+rejects numerical noise while allowing optical levels such as `1e-4`
+stopbands; all-zero Stokes and diattenuation curves sit below it and must
+use `absolute`. Above the floor, explicit `linear` on R/T/A/RB/TB/AB
+issues a `UserWarning` on both build paths when the factor exceeds 20
+(mean magnitude below 0.05). `build_merit_spec()` skips this warning for
+`phase=True` demands because compilation drops their factor. Both paths
+reject unknown modes.
 
-| target curve | nf | effective raw window | merit weight vs R = 0 |
-|---|---|---|---|
-| R = 0 everywhere | 1 (all-zero guard) | ±0.005 | 1× |
-| R = 0.0045 | 222 | ±2.25e-5 | ≈ 49,000× |
-| R = 1e-15 | 1e15 | ±5e-18 | 1e30× |
-| [0, 0, 0.0045, 0.0045, 0.0045] | 370 | ±1.35e-5 at **every** point | ≈ 137,000× |
-
-Two consequences: a demand that reads as continuous (R = 0 vs R ≤ 0.45%)
-is weighted discontinuously, and because one mean serves the whole curve,
-splitting or merging curves changes the weights (the R = 0 points of the
-last row inherit the 0.45% points' window). For R/T/A error bars use
-`normalization_mode="absolute"`, which reads `tolerances` and `band` as raw
-R/T/A at every level. An R/T/A/RB/TB/AB curve that resolves `linear` with
-nf > 20 (mean below 0.05) raises a `UserWarning` saying so, from both
-`TargetCollection.build_weaver()` and `build_merit_spec()`. `phase=True`
-demands are exempt: compilation drops their factor.
+Migrating from 0.11: `auto`'s linear fallback for R/T/A/RB/TB/AB used to
+be relative, so a target that relied on that weighting must now name
+`normalization_mode="linear"`. Targets that already asked for `absolute`
+are unchanged, because raw scaling is now `auto`'s answer for those
+labels. Relative linear also scales by the mean **absolute** value, so a
+signed curve (S1–S3, diattenuation) whose branches cancelled now gets a
+larger scale.
 
 The same triple
 (normalized, nf, floored tolerances) feeds `calculate_merit`, `MeritSpec`
@@ -142,11 +141,9 @@ Resolution scope and guards:
   curve, and — since the angular fix — one shared pair for a whole
   angular curve (previously each angle normalized itself, weighting equal
   absolute deviations differently per point).
-- **Zero-mean guard** (linear): mean-normalization would explode on
-  zero-mean/cancelling data (old nf hit 1e12), so when
-  $|mean| \le 10^{-9}\cdot spread$ the curve scales by the half-range
-  instead (exact O(1) for symmetric data); all-constant data keeps raw
-  scale (nf = 1). Non-degenerate curves are bit-for-bit legacy.
+- **Mean magnitude** (linear): a signed curve such as
+  S1R = [-1, -1, 1, 1.001] has mean magnitude 1.00025 and
+  nf ≈ 0.99975.
 - **~= 1 guard** (log): all-$|log| \approx 0$ data (values ~= 1) falls
   back to raw log scale for the same reason.
 - Tolerance floor (`tolerance_floor`, default 1e-12) clamps near-zero
@@ -157,10 +154,6 @@ Resolution scope and guards:
   `mode == "linear"` with `norm_factor == 1`, so every converter and the
   fold read it unchanged. Stokes labels, forced `linear` otherwise (they are
   signed, never log), keep `absolute` when asked for it.
-- The zero-mean guard has its own edge: a signed curve that *almost*
-  cancels scales by its tiny mean. S1R = [-1, -1, 1, 1] resolves nf = 1,
-  [-1, -1, 1, 1.001] nf = 4000. Use `absolute` for signed curves near
-  zero mean.
 
 ## Weights, count normalization, integral targets
 
@@ -268,8 +261,8 @@ in Rust. Omitting `band`:
 
 - `r` falls back to `tol` as the half-width (dead-band of ±tolerance).
   The tolerance lives in the scaled space, so in `linear` that box is
-  ±tol × curve mean in raw units, whereas an explicit `band` is raw: the
-  two differ by the mean. Under `absolute` (nf = 1) they coincide;
+  ±tol × mean target magnitude in raw units. An explicit `band`
+  is always in raw units. Under `absolute` (nf = 1) they coincide;
 - `c` degrades gracefully to `e`.
 
 `MeritSpec` accepts an empty `band` array meaning all-zero (unused).
@@ -649,35 +642,41 @@ crosses an edge is evaluated with the pre-step linearization and
 self-corrects on the next re-fold; persistent oscillation around an edge
 means the step size is too large — damp it.
 
-## Color demands (`ColorTarget`, v1)
+## Color demands (`ColorTarget`)
 
 One demand = front R/T intensity curve × angle × illuminant × observer ×
-quantity × distance × weight. Defaults D65 + 1931 2°, all overridable;
-names (`"D65"`, `"1931_2deg"`) resolve to the embedded defaults, anything
-else must be an explicit table (no registry to drift).
+quantity × distance × weight. The defaults are `"D65"` and `"1931_2deg"`.
 
-- **Quantities/distances:** Lab|XyY (P1), LCh|Oklab|Y (P2),
-  DomWl|sRGB|Luv|XYZ|Din99|White|Yellow (P3) ×
-  DeltaE2000|DeltaE76|Channels, with the compat matrix enforced at
-  compile (DeltaE2000|DeltaE76 live in Lab|LCh only — everything else
-  takes Channels; Y|Yellow are scalar Channels; DomWl|White are pair
-  Channels). Lab white is always the demand illuminant's own white
-  (computed at compile from native tables, never adapted).
+- **Illuminants:** `A`, `C`, `D55`, `D65`, `D75`, `ID50`, `ID65`,
+  `FL1`–`FL12`, `FL3.1`–`FL3.15`, `HP1`–`HP5`, `LED-B1`–`LED-B5`,
+  `LED-BH1`, `LED-RGB1`, `LED-V1`, `LED-V2`, and `L41`.
+  Short names use the 1 nm grid where available. Pass a table with
+  `wavelengths` and `values` for another spectrum or grid.
+- **Observers:** `1931_2deg`, `1964_10deg`, `2006_2deg`, and `2006_10deg`.
+  Pass a table with `wavelengths` and `xyz` for another observer or grid.
+
+- **Quantities and distances:** `Channels` works with every quantity.
+  `DeltaE2000`, `DeltaE76` and `DeltaAB` require `Lab` or `LCh`
+  and measure distance in Lab. `DeltaUV` requires `uv76`.
+  `Y` and `Yellow` take a scalar reference. `DomWl`, `White`
+  and `uv76` take pairs. The other quantities take triples. Lab uses
+  the demand illuminant's own white, computed from the native tables.
 - **Kinds/transforms:** `Exact` + `linear` only. No `integral` /
   `count_norm` / `phase` / `band` — a color demand already is integral
   (one residual per demand, not per wavelength).
-- **Channels tolerances are unit and fixed (v1):** there is no
-  per-channel tol — every Channels residual divides by 1.0 in native
-  channel units, and `weight` scales the whole demand only. Effective
-  weighting this implies: Lab/LCh/sRGB channels are comparable-by-luck
-  (L ~ 0-100 vs a/b, hue degrees, rgb units); XyY/XYZ/Y compare
-  commensurate 0-1 units; White W (0-100) vs Tw comparable-ish. The
-  exception is **DomWl: wavelength (nm) vs purity (0-1) equally
-  weighted, so 1 nm ≡ 1.0 purity — purity is ~100x mute in practice
-  and the demand overwhelmingly optimizes wavelength.** A purity-first
-  DomWl demand is not expressible in v1 (per-channel tol is parked as
-  a non-breaking additive follow-up); use `weight` for demand-level
-  balance only.
+- **Channel tolerances.** `tolerances` can be a scalar broadcast to every
+  channel, or one value per channel. Each active tolerance must be
+  finite and positive. Omit a channel with `None` (`null` in JSON)
+  inside the sequence and keep at least one channel active. The default
+  is unit tolerance in the quantity's own units. For example,
+  `tolerances=(0.005, 0.005, None)` on `XyY` scores only x and y.
+  A `DomWl` demand can use different scales for wavelength in nm and
+  purity, or ignore either coordinate.
+- **Named distances.** Use a single positive finite `tolerance` as the
+  distance divisor (default 1). The merit is
+  `weight * (distance / tolerance)^2`. Non-unit `tolerances` require
+  `Channels`. `DeltaE2000` also accepts positive finite `kL`, `kC`
+  and `kH`, each defaulting to 1.
 - **Wavelength window:** optional `wavelength_range: [lo, hi]` nm per
   demand restricts the *sample* integral only — the white stays the
   full-illuminant white and the DomWl locus stays full-CMF, so windowed
@@ -712,6 +711,71 @@ else must be an explicit table (no registry to drift).
   targets. Zero points are skipped in the hot pass, so color-free sets
   are bitwise unaffected.
 
+### Distances and lightness
+
+`uv76` gives the CIE 1976 u′, v′ chromaticity coordinates
+$u′ = 4X/(X+15Y+3Z)$ and $v′ = 9Y/(X+15Y+3Z)$. It requires a finite
+denominator greater than `1e-12`. `DeltaUV` measures Euclidean distance
+from the target pair. `DeltaAB` measures $\sqrt{(a^* - a_t^*)^2 +
+(b^* - b_t^*)^2}$ in Lab, converting LCh references to Lab first.
+
+| Distance | Lightness dependence | Notes |
+|---|---|---|
+| `uv76` with `DeltaUV` | Invariant to brightness scaling | CIE 1976 u′v′ is more perceptually even than xy. |
+| `XyY` with equal x/y tolerances and Y ignored | Invariant to brightness scaling | Euclidean Δxy weights visibly different errors unevenly across the diagram. |
+| `Lab` or `LCh` with `DeltaAB` | Omits the L* difference | a* and b* shrink at low lightness even at fixed chromaticity. An AR reflection near 0.5% has L* around 4–5. |
+| `DeltaE2000` with large `kL` | Downweights the ΔL* term | The chroma and hue terms still depend on the Lab coordinates. |
+
+### White references and distance radii
+
+`reference="white"` resolves once at compile time from the full
+illuminant and observer overlap. A `wavelength_range` restricts the sample
+integral only. The demand stores the numeric reference and records that
+it came from a white point.
+
+| Quantity | White reference |
+|---|---|
+| `Lab` | Neutral Lab with a* = b* = 0. Use `DeltaAB` or `Channels` with L* ignored. |
+| `LCh` | Neutral LCh with C* = 0. Use `DeltaAB` or `Channels` with both lightness and hue ignored. Hue is undefined at zero chroma. |
+| `uv76` | The white's u′, v′ chromaticity pair. |
+| `XyY` | The white's x, y chromaticity. Use `Channels` with Y ignored. |
+
+Other quantities require numeric references. Lab and LCh store a white
+lightness of 100 for reporting, and the supported distances and masks
+exclude it. For `uv76` and `XyY` white references, optional
+`reference_illuminant` accepts the same CIE names and explicit tables as
+`illuminant`. The same observer computes both whites. It changes
+the chromaticity reference while the sample continues to use the demand
+illuminant. Lab and LCh use the demand white for their coordinates.
+
+`within=r` accepts a finite nonnegative radius for `DeltaUV`, `DeltaAB`,
+`DeltaE76` and `DeltaE2000`. The cost is
+`weight * (max(0, distance - r) / tolerance)^2`. Inside the radius and
+at its edge, both cost and gradient are zero. Slightly outside, a
+central difference can sample both sides of the edge. Use `tolerance`
+to set how strongly the cost grows outside the radius. `Channels` uses
+one scale per coordinate and has no shared radius. Omitting `within` or
+setting it to zero gives the ordinary squared-distance objective.
+
+For an AR coating, keep reflected color within two Lab a*b* units of
+neutral under D65. For a filter in front of an LED, keep transmitted
+chromaticity within 0.004 of the LED's own white. Here
+`led_wavelengths` is the LED spectrum's wavelength grid in nm and
+`led_spd` holds its spectral power values.
+
+```python
+from navette.spectralweave import ColorTarget
+
+ar_color = ColorTarget(curve="Ru", illuminant="D65", quantity="Lab",
+                       reference="white", distance="DeltaAB", within=2.0)
+led_color = ColorTarget(curve="Tu", quantity="uv76", reference="white",
+                        distance="DeltaUV", within=0.004,
+                        illuminant={"wavelengths": led_wavelengths, "values": led_spd})
+```
+
+Set `reference_illuminant="D65"` on the LED demand to compare its filtered
+chromaticity with D65 instead.
+
 ### Extended quantities (P2: LCh | Oklab | Y)
 
 - **LCh:** references convert LCh→Lab once per eval; DeltaE is measured
@@ -725,15 +789,12 @@ else must be an explicit table (no registry to drift).
   smooth). DeltaE on Oklab is refused — equal-tol Channels *is*
   unweighted Euclidean. Note: the in-tree D65 white constant and the
   Oklab matrix disagree ~1e-4 in b (pre-existing); systematic, negligible.
-- **Y:** scalar reference, single residual off `tol[0]` (= 1.0 unit —
-  see the unit-tol note above; the AR classic: dark residual, hue free).
+- **Y:** scalar reference and a single luminance residual.
 
 ### Dominant wavelength + purity (P3: `DomWl`)
 
-- **Reference** is a `[wavelength_nm, purity]` pair; residual is
-  Channels-style off `tol[0]` (nm) / `tol[1]` (purity) — both unit (see
-  the unit-tol note above: purity is effectively ~100x mute). DeltaE
-  refused.
+- **Reference** is a `[wavelength_nm, purity]` pair. The two Channels
+  tolerances are in nm and purity units respectively.
 - **Geometry:** forward ray (own-white → sample) vs the demand-locus
   polyline (monochromatic chromaticities of the demand CMF): a hit past
   the sample is spectral (`purity = 1/t`). A miss means a purple-direction
@@ -767,8 +828,8 @@ else must be an explicit table (no registry to drift).
   0-1, hence x100). The formula needs only XYZ + demand white —
   illuminant-agnostic by construction. Perfect diffuser hits exactly
   (100, 0). No CIE validity-box enforcement (documented scope).
-- **`Yellow`:** ASTM E313 scalar `100*(Cx*X - Cz*Z)/Y` off `tol[0]`
-  (= 1.0 unit).
+- **`Yellow`:** ASTM E313 scalar `100*(Cx*X - Cz*Z)/Y` with a
+  single tolerance.
   Coefficients ride the demand (`yi_cx`/`yi_cz`, defaulting to the E313
   D65/10-deg table 1.3013/1.1498) — other geometries pass their own
   table values explicitly, never silently reuse D65/10-deg.

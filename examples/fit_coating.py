@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Fit a deposited coating back from its measured spectra.
 
 A six-layer TiO2/SiO2 coating on glass was designed, deposited, and

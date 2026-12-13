@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Per-point weights in synthesis (W4): ``weights`` / ``weight_profile``.
 
 A pointwise residual is scaled by ``√w_i``; an integral target takes the

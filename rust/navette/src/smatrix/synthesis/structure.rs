@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Navette -- Rust Rewrite of Numba-optimized thin-film optical solver
 //!
 //! synthesis::structure — DesignStack / LayerSpec.
@@ -20,10 +20,11 @@
 //!   incoherent_flags / rough_types / rough_vals — [n_layers]
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use num_complex::Complex64;
 
+use crate::smatrix::coherent_block::LmOpticsCache;
 use crate::smatrix::optics_core::cplx;
 use crate::smatrix::synthesis::config::ThinLayerPolicy;
 use crate::structure::Span;
@@ -2339,10 +2340,69 @@ impl DesignStack {
     /// Materialize flat solver arrays in the layouts consumed by
     /// `core_engine` / `needle_engine`.
     pub fn solver_arrays(&self) -> SolverArrays {
+        self.materialize_solver_arrays(2, |cache, i, n| {
+            cache[2 * i] = n.re;
+            cache[2 * i + 1] = n.im;
+        })
+    }
+
+    /// Keep the wavelength-major indices complex for native synthesis.
+    pub(crate) fn synthesis_solver_arrays(&self) -> SolverArrays<Complex64> {
+        self.materialize_solver_arrays(1, |cache, i, n| cache[i] = n)
+    }
+
+    /// Precomputed thickness-invariant solver arrays for an LM refinement
+    /// round. `set_thickness` only updates film thicknesses (profiles are
+    /// never refreshed mid-LM), so `n_stack_cache`, `inv_n_cache`,
+    /// `incoherent_flags`, `rough_types`, and raw `rough_vals` stay
+    /// bit-identical across every residual and Jacobian evaluation.
+    pub(crate) fn cached_solver_base(&self) -> CachedSolverBase {
+        let n_layers = self.total_layer_count();
+        let nw = self.num_wavs;
+        let mut n_stack_cache = vec![Complex64::default(); nw * n_layers];
+        let mut base_thicknesses = vec![0.0f64; n_layers];
+        let mut incoherent_flags = vec![0i32; n_layers];
+        let mut rough_types = vec![0i32; n_layers];
+        let mut raw_rough_vals = vec![0.0f64; n_layers];
+
+        for (slot, layer) in std::iter::once(&self.ambient)
+            .chain(self.films.iter())
+            .chain(std::iter::once(&self.substrate))
+            .enumerate()
+        {
+            base_thicknesses[slot] = layer.d_nm;
+            incoherent_flags[slot] = i32::from(!layer.coherent);
+            rough_types[slot] = layer.rough_type;
+            raw_rough_vals[slot] = layer.rough_val;
+            for (w, &n) in layer.nk[..nw].iter().enumerate() {
+                n_stack_cache[w * n_layers + slot] = n;
+            }
+        }
+        let inv_n_cache: Vec<Complex64> = n_stack_cache.iter().map(|&n| 1.0 / n).collect();
+        let has_roughness = self.roughness_cap > 0.0 && raw_rough_vals.iter().any(|&r| r > 0.0);
+        CachedSolverBase {
+            n_stack_cache,
+            inv_n_cache,
+            base_thicknesses,
+            incoherent_flags,
+            rough_types,
+            raw_rough_vals,
+            roughness_cap: self.roughness_cap,
+            has_roughness,
+            n_layers,
+            optics_cache: OnceLock::new(),
+        }
+    }
+
+    fn materialize_solver_arrays<T: Copy + Default>(
+        &self,
+        index_stride: usize,
+        write_index: impl Fn(&mut [T], usize, Complex64),
+    ) -> SolverArrays<T> {
         let n_layers = self.total_layer_count();
         let nw = self.num_wavs;
 
-        let mut n_stack_cache = vec![0.0f64; nw * n_layers * 2];
+        let mut n_stack_cache = vec![T::default(); nw * n_layers * index_stride];
         let mut thicknesses = vec![0.0f64; n_layers];
         let mut incoherent_flags = vec![0i32; n_layers];
         let mut rough_types = vec![0i32; n_layers];
@@ -2357,16 +2417,14 @@ impl DesignStack {
             incoherent_flags[slot] = i32::from(!layer.coherent);
             rough_types[slot] = layer.rough_type;
             rough_vals[slot] = layer.rough_val;
-            for w in 0..nw {
-                let base = w * n_layers * 2 + slot * 2;
-                n_stack_cache[base] = layer.nk[w].re;
-                n_stack_cache[base + 1] = layer.nk[w].im;
+            for (w, &n) in layer.nk[..nw].iter().enumerate() {
+                write_index(&mut n_stack_cache, w * n_layers + slot, n);
             }
         }
 
-        let rough_vals = crate::smatrix::optics_core::effective_roughness(
+        crate::smatrix::optics_core::apply_effective_roughness_in_place(
             &thicknesses,
-            &rough_vals,
+            &mut rough_vals,
             self.roughness_cap,
         );
         SolverArrays {
@@ -2593,11 +2651,62 @@ pub(crate) fn refresh_count() -> usize {
 // SolverArrays
 // ---------------------------------------------------------------------------
 
+/// Thickness-invariant solver caches shared across one LM refinement solve.
+pub(crate) struct CachedSolverBase {
+    pub n_stack_cache: Vec<Complex64>,
+    pub inv_n_cache: Vec<Complex64>,
+    pub base_thicknesses: Vec<f64>,
+    pub incoherent_flags: Vec<i32>,
+    pub rough_types: Vec<i32>,
+    pub raw_rough_vals: Vec<f64>,
+    pub roughness_cap: f64,
+    pub has_roughness: bool,
+    pub n_layers: usize,
+    pub optics_cache: OnceLock<Option<LmOpticsCache>>,
+}
+
+impl CachedSolverBase {
+    /// Name the first thickness-invariant field in which `self` differs,
+    /// bit for bit, from a fresh build of `stack`, or `None` if all agree.
+    ///
+    /// The LM's guard: after a parameter vector is applied, the cache must
+    /// still describe the stack in everything but the thicknesses. A name
+    /// here means something other than a thickness moved mid-solve: an
+    /// index, a coherence flag, a roughness model or amplitude, the cap or
+    /// the layer count.
+    pub(crate) fn invariant_mismatch(&self, stack: &DesignStack) -> Option<&'static str> {
+        let fresh = stack.cached_solver_base();
+        let c_bits = |v: &[Complex64]| -> Vec<(u64, u64)> {
+            v.iter().map(|z| (z.re.to_bits(), z.im.to_bits())).collect()
+        };
+        let f_bits = |v: &[f64]| -> Vec<u64> { v.iter().map(|x| x.to_bits()).collect() };
+        if self.n_layers != fresh.n_layers {
+            Some("layer count")
+        } else if c_bits(&self.n_stack_cache) != c_bits(&fresh.n_stack_cache) {
+            Some("refractive indices")
+        } else if c_bits(&self.inv_n_cache) != c_bits(&fresh.inv_n_cache) {
+            Some("reciprocal indices")
+        } else if self.incoherent_flags != fresh.incoherent_flags {
+            Some("coherence flags")
+        } else if self.rough_types != fresh.rough_types {
+            Some("roughness models")
+        } else if f_bits(&self.raw_rough_vals) != f_bits(&fresh.raw_rough_vals) {
+            Some("roughness amplitudes")
+        } else if self.roughness_cap.to_bits() != fresh.roughness_cap.to_bits()
+            || self.has_roughness != fresh.has_roughness
+        {
+            Some("roughness cap")
+        } else {
+            None
+        }
+    }
+}
+
 /// Flat solver input arrays (mirrors loom_structure.SolverArrays).
 #[derive(Clone, Debug)]
-pub struct SolverArrays {
-    /// Wav-major, re/im interleaved: base = w * n_layers * 2.
-    pub n_stack_cache: Vec<f64>,
+pub struct SolverArrays<T = f64> {
+    /// Wavelength-major indices. The default f64 layout interleaves re/im.
+    pub n_stack_cache: Vec<T>,
     /// Per-layer thickness (nm), including ambient + substrate.
     pub thicknesses: Vec<f64>,
     /// 1 = incoherent spacer, 0 = coherent.

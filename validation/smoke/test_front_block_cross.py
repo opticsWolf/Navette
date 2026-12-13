@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """C2/C9 -- the front-block cross channel is refused at the doors, not fixed.
 
 Mode A takes the p-s cross channel from the FIRST coherent block while its

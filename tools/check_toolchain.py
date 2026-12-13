@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Toolchain lint: is the local clippy as new as the one CI runs?
 
 `cargo clippy` only reports the lints its own version knows about. A local run

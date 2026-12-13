@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
-"""Native CIE DataCite parser: all 97 bundled files, bitwise vs json.load.
+# SPDX-License-Identifier: MPL-2.0
+"""Native CIE DataCite parser and embedded catalog, bitwise vs json.load.
 
-The Rust core owns the envelope (``data: {column: {values: [...]}}``);
-Python only reads the file text. Every value must survive the round trip
-bit-identically (both sides use correctly-rounded float parsing).
+Every embedded table must match the source JSON, including float bits.
 """
 import json
 from pathlib import Path
@@ -13,11 +11,11 @@ import numpy as np
 import pytest
 
 from navette._color import cie_xyz_triplet
-from navette.data import load_cie_table
+from navette.data import cie_names, load_cie_table
 
-CIE = Path("src/navette/data/CIE")
+CIE = Path(__file__).resolve().parents[3] / "rust" / "navette" / "data" / "CIE"
 FILES = sorted(CIE.rglob("*.json"))
-assert len(FILES) == 97, f"expected 97 CIE files, found {len(FILES)}"
+KEYS = [p.relative_to(CIE).as_posix() for p in FILES]
 
 # CMF + chromaticity files whose columns form an XYZ triplet.
 TRIPLET = {
@@ -33,7 +31,7 @@ def _oracle(path):
   return {k: np.asarray(v["values"], dtype=np.float64) for k, v in raw.items()}
 
 
-@pytest.mark.parametrize("path", FILES, ids=[str(p) for p in FILES])
+@pytest.mark.parametrize("path", FILES, ids=KEYS)
 def test_file_bitwise_vs_json_load(path):
   rel = path.relative_to(CIE).as_posix()
   got = load_cie_table("CIE", *path.relative_to(CIE).parts)
@@ -43,13 +41,32 @@ def test_file_bitwise_vs_json_load(path):
     assert got[name].tobytes() == arr.tobytes(), f"{rel}:{name}"
 
 
-@pytest.mark.parametrize("path", FILES, ids=[str(p) for p in FILES])
+@pytest.mark.parametrize("path", FILES, ids=KEYS)
 def test_lambda_monotonic_where_present(path):
   got = load_cie_table("CIE", *path.relative_to(CIE).parts)
   if "lambda" in got:
     wl = got["lambda"]
     assert np.all(np.diff(wl) > 0), str(path)
 
+
+def test_catalog_keys_and_legacy_prefix():
+  assert KEYS and cie_names() == sorted(KEYS)
+  key = "sds/CIE_std_illum_A_1nm_S_A.json"
+  want = load_cie_table("CIE", *key.split("/"))
+  for got in [load_cie_table(key), load_cie_table(*key.split("/"))]:
+    assert got.keys() == want.keys()
+    for column in want:
+      np.testing.assert_array_equal(got[column], want[column])
+  with pytest.raises(FileNotFoundError, match="cie_names"):
+    load_cie_table("CIE", "missing.json")
+
+
+def test_removed_data_path_points_to_loader():
+  from navette import data
+  with pytest.raises(ImportError, match="load_cie_table"):
+    data.data_path("CIE")
+  with pytest.raises(ImportError, match="load_cie_table"):
+    from navette.data import data_path
 
 def test_xyz_triplet_resolves_on_xyz_files():
   for rel in sorted(TRIPLET - {"cc/CIE_smb_cc_2deg.json"}):

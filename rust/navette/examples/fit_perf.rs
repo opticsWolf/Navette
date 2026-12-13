@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Where a fit spends its time (`docs/plans/general_fit_plan.md` phase 6).
 //!
 //! Each case is a fit request (a program document with a `fit` section)

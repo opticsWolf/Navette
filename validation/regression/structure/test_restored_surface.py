@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Restored GUI/legacy surface: Group props+draws, structure/architect
 conveniences (re-added on request; twins of the documented behavior)."""
 import pytest

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Python bindings for the synthesis merit bridge (`navette-smatrix`).
 //!
 //! Exposes `MeritSpec` (flat optimization targets + residual kernel),
@@ -365,8 +365,8 @@ impl PyMeritSpec {
         warn_scalar_reference(py, self, &sim.inner)?;
         let mut out = Vec::new();
         self.inner
-            .residuals(&sim.inner, &mut out)
-            .map_err(|id| PyValueError::new_err(format!("missing curve for demand {id:?}")))?;
+            .residuals_with_diagnostics(&sim.inner, &mut out)
+            .map_err(PyValueError::new_err)?;
         Ok(PyArray::from_vec(py, out).unbind())
     }
 

@@ -1,529 +1,354 @@
-# Dispersion Models - Usage Examples (v3)
+# Dispersion models — usage
 
-## Summary of Updated Classes
+Rewritten for 0.12. This page used to document a separate
+`cauchy_sellmeier` module (`Cauchy(A=..., B=...)`,
+`mat.complex_refractive_index(wl)`, `set_param`); that Python kernel tree no
+longer exists. Every model is native and is reached through one pair of
+names, `navette.materials.MaterialSpec` and `navette.materials.evaluate`.
+Nothing on this page imports a module outside the package.
 
-All dispersion model classes now use the hybrid parameter API:
+## One door: `MaterialSpec` and `evaluate`
 
-1. **Cauchy** - Simple Cauchy dispersion (transparent materials)
-2. **CauchyUrbach** - Cauchy with Urbach absorption tail
-3. **Sellmeier** - Sellmeier dispersion (optical glasses)
-4. **SellmeierUrbach** - Sellmeier with Urbach absorption tail
-
----
-
-## Cauchy Model
-
-### Basic Usage
+A material is a model name plus plain params; `evaluate` returns complex
+`n + ik` on a 1-D wavelength grid in nanometres:
 
 ```python
 import numpy as np
-from cauchy_sellmeier import Cauchy
+from navette.materials import MaterialSpec, evaluate
 
-# ===== METHOD 1: Individual Parameters =====
-mat = Cauchy(A=1.5, B=0.01, C=0.0001)
-
-# ===== METHOD 2: Dict-based (Config Files) =====
-params = {
-    'A': 1.5,
-    'B': 0.01,
-    'C': 0.0001
-}
-mat = Cauchy(params=params)
-
-# ===== METHOD 3: With Wavelength Range =====
-wavelength = np.linspace(400, 700, 100)
-mat = Cauchy(A=1.5, B=0.01, C=0.0001, wavelength=wavelength)
-
-# ===== ACCESS PARAMETERS =====
-print(f"A = {mat.A}")  # 1.5
-print(f"B = {mat.B}")  # 0.01
-print(f"C = {mat.C}")  # 0.0001
-
-# Get all parameters as dict
-params = mat.get_params()
-print(params)  # {'A': 1.5, 'B': 0.01, 'C': 0.0001}
-
-# ===== MODIFY PARAMETERS =====
-mat.set_param('A', 1.6)
-print(mat.A)  # 1.6 (updated)
-
-# ===== COMPUTE REFRACTIVE INDEX =====
-wavelength = np.linspace(400, 700, 100)
-nk = mat.complex_refractive_index(wavelength)
-
-print(nk.shape)  # (100,)
-print(nk[0])     # (1.60... + 0j) - complex, but k=0
-print(nk.real)   # n values
-print(nk.imag)   # k values (all zeros for Cauchy)
+wl = np.linspace(400.0, 700.0, 5)
+sio2 = MaterialSpec("Sellmeier", dict(
+    B1=0.6961663, C1=0.0684043 ** 2,
+    B2=0.4079426, C2=0.1162414 ** 2,
+    B3=0.8974794, C3=9.896161 ** 2,
+))
+nk = evaluate(sio2, wl)
+assert nk.shape == wl.shape and nk.dtype == np.complex128
+print(nk.real)                                # n, one value per wavelength
+print(nk.imag)                                # k, zero for this model
+print(evaluate(sio2, np.array([587.5618])))   # the helium d-line
 ```
 
-### Material Database Integration
-
-```python
-import json
-import numpy as np
-from cauchy_sellmeier import Cauchy
-
-# ===== CREATE MATERIAL DATABASE =====
-database = {
-    "PMMA": {
-        "model": "Cauchy",
-        "params": {
-            "A": 1.4893,
-            "B": 0.00356,
-            "C": 0.0
-        },
-        "wavelength_range": [400, 800],
-        "description": "Poly(methyl methacrylate)"
-    },
-    "Polycarbonate": {
-        "model": "Cauchy",
-        "params": {
-            "A": 1.5750,
-            "B": 0.0045,
-            "C": 0.0
-        },
-        "wavelength_range": [400, 800],
-        "description": "Polycarbonate"
-    }
-}
-
-# Save to JSON
-with open('materials_database.json', 'w') as f:
-    json.dump(database, f, indent=2)
-
-# ===== LOAD FROM DATABASE =====
-with open('materials_database.json', 'r') as f:
-    db = json.load(f)
-
-# Create material from database
-mat_pmma = Cauchy(params=db["PMMA"]["params"])
-
-print(f"PMMA: A={mat_pmma.A}, B={mat_pmma.B}")
-
-# Compute refractive index
-wavelength = np.linspace(*db["PMMA"]["wavelength_range"], 100)
-nk = mat_pmma.complex_refractive_index(wavelength)
+```
+[1.47011612 1.46381918 1.45991089 1.457248   1.45529247]
+[0. 0. 0. 0. 0.]
+[1.45846369+0.j]
 ```
 
----
+What holds for every model:
 
-## CauchyUrbach Model
+- Wavelengths are **nm**. `evaluate` always returns `n + ik`, never a bare
+  `n`, and never mutates the spec.
+- A plain mapping is accepted where a spec is: the two calls below agree.
+  ```python
+  import numpy as np
+  from navette.materials import MaterialSpec, evaluate
 
-### Basic Usage
+  wl = np.linspace(400.0, 700.0, 3)
+  a = evaluate(MaterialSpec("Konstant", dict(n=1.52)), wl)
+  b = evaluate({"model": "Konstant", "params": {"n": 1.52}}, wl)
+  np.testing.assert_array_equal(a, b)
+  print(a)                                    # [1.52+0.j 1.52+0.j 1.52+0.j]
+  ```
+- `navette.materials.MODELS` is the accepted set. It holds 26 names: 16
+  dispersion models, six EMA mixers, `Roughness`, and the three free-form
+  models. An unknown name raises `ValueError` **listing them**, so a typo
+  is reported rather than evaluated.
+- `evaluate` does not police gain: a negative `k` evaluates. The **solver**
+  refuses it when the stack is built (`Im(n) < 0 is optical gain`), because
+  the two propagation paths fabricate different answers from it. If the sign
+  is a provider convention, negate the imaginary part before the solve.
+- Specs are values: they can be nested (`host`/`inclusion`, `bottom`/`top`)
+  and reused on any grid.
+
+## Model reference
+
+| Model | Params | Notes |
+|---|---|---|
+| `Konstant` | `n`, optional `k` (default 0) | Flat index; a stand-in ambient or substrate. |
+| `Table` | `n_data` = `(wavelengths, values)`, optional `k_data`, `n_factor`, `k_factor` | Measured nk. Interpolation is **linear only**; `k_data` needs **one value per `n_data` grid point** (they are paired positionally). |
+| `Cauchy` | `A`, `B`, `C` | `n = A + B/λ² + C/λ⁴` with λ in µm. k = 0. |
+| `CauchyUrbach` | `A`, `B`, `C`, `alpha0` (1/cm), `Eu` (eV), `lambda_g` (nm) | Cauchy `n` with an Urbach tail for energies below the gap (λ > `lambda_g`). |
+| `Sellmeier` | `B1`…`B3`, `C1`…`C3` | Up to three terms; `C` in µm², λ in µm. k = 0. |
+| `SellmeierUrbach` | same six, plus the three Urbach params | Sellmeier `n` with the same tail. |
+| `Lorentz` | `osc` = `[(E0, Γ, f)]` in eV, `epsilon_inf` | Bound transitions; ε is the analytic oscillator sum. |
+| `Drude` | `omega_p`, `gamma`, `epsilon_inf` (eV) | Free carriers; one term, no interband structure. |
+| `DrudeLorentz` | `omega_p` (alias `wp`), `gamma` (alias `gamma_drude`), `epsilon_inf`, `osc` | Drude plus Lorentz terms, the usual metal form. |
+| `CodyLorentz` | `Eg`, `Et`, `Eu`, `osc` = `[(E0, A, Γ, Ep)]`, `epsilon_inf` | Amorphous semiconductors over the Cody gap; ε₁ by FFT Kramers-Kronig. |
+| `ForouhiBloomerSingle` / `ForouhiBloomerMulti` | `n_inf`, `ib` = `[(Eg, A, B, C)]` | Interband terms only. |
+| `ForouhiBloomerMetal` / `ForouhiBloomerMetal2021` | `n_inf`, `ib`, `fe` = `(A, B, C)` or `A_fe`/`B_fe`/`C_fe` | Adds a free-electron term. |
+| `TaucLorentz` | `Eg`, `osc` = `[(A, E0, C)]`, `epsilon_inf` | Amorphous semiconductors and a-Si; ε₂ analytic, ε₁ by FFT Kramers-Kronig. |
+| `UBF` | `osc` = list of dicts `{Eg, Ec, Eu, A, Gamma, gamma}`, `epsilon_inf` | Unified bending model, same FFT-KK path; `Eu > 0` (β = 1/Eu). |
+| `PointWise` | `wavelengths`, `n`, optional `k` | Free-form knots, linear between them, held flat at the ends. |
+| `Spline` | `wavelengths`, `n`, optional `k`, `method` | `pchip` (default), `makima` or `linear`. |
+| `BSplineEps` | `energies` (eV, at least four), `eps2`, `epsilon_inf` | Cubic B-spline in ε₂, zero outside; ε₁ by Kramers-Kronig. |
+| `Bruggeman`, `MaxwellGarnett`, `Looyenga`, `Lichtenecker`, `MoriTanaka`, `PowerLaw` | `host`, `inclusion`, `fraction`, plus `L` (Mori-Tanaka) or `alpha` (power law) | Effective medium; `host`/`inclusion` are specs (nested freely). |
+| `Roughness` | `bottom`, `top` | The interface layer as a 50/50 Looyenga mixture of the two surfaces. |
+
+Oscillator rows are plain tuples in native order — `(E0, Γ, f)` for
+`Lorentz`, `(E0, A, Γ, Ep)` for `CodyLorentz`, `(A, E0, C)` for
+`TaucLorentz`, `(Eg, A, B, C)` for the Forouhi-Bloomer `ib` rows. `UBF`
+takes dicts because its six fields have names. Energies are eV.
+
+## Transparent dispersion: Cauchy and Sellmeier
 
 ```python
 import numpy as np
-from cauchy_sellmeier import CauchyUrbach
+from navette.materials import MaterialSpec, evaluate
 
-# ===== INDIVIDUAL PARAMETERS =====
-mat = CauchyUrbach(
-    A=2.5,           # Cauchy constant
-    B=0.02,          # Cauchy 1/λ² term
-    C=0.0005,        # Cauchy 1/λ⁴ term
-    alpha0=1e4,      # Absorption at band gap (1/cm)
-    Eu=0.05,         # Urbach energy (eV)
-    lambda_g=400     # Band gap wavelength (nm)
-)
+wl = np.array([550.0])
+al2o3 = MaterialSpec("Cauchy", dict(A=1.615, B=0.0083, C=0.0))
+print(evaluate(al2o3, wl))                    # [1.64243802+0.j]
+print(evaluate(al2o3, np.array([400.0, 700.0])))
 
-# ===== DICT-BASED =====
-params = {
-    'A': 2.5,
-    'B': 0.02,
-    'C': 0.0005,
-    'alpha0': 1e4,
-    'Eu': 0.05,
-    'lambda_g': 400
-}
-mat = CauchyUrbach(params=params)
-
-# ===== ACCESS PARAMETERS =====
-print(f"Cauchy A = {mat.A}")
-print(f"Band gap = {mat.lambda_g} nm")
-print(f"Urbach energy = {mat.Eu} eV")
-
-# ===== COMPUTE REFRACTIVE INDEX =====
-wavelength = np.linspace(300, 700, 200)
-nk = mat.complex_refractive_index(wavelength)
-
-# Now k is non-zero near band edge
-print(f"n at 500nm: {nk[100].real:.4f}")
-print(f"k at 380nm (near band edge): {nk[40].imag:.6f}")
+bk7 = MaterialSpec("Sellmeier", dict(
+    B1=1.03961212, C1=0.00600069867,
+    B2=0.231792344, C2=0.0200179144,
+    B3=1.01046945, C3=103.560653,
+))
+print(evaluate(bk7, np.array([587.5618])))    # [1.51680003+0.j]
 ```
 
-### Modeling Band Gap Absorption
+Both are lossless (`k = 0` by construction). Cauchy `B`, `C` and Sellmeier
+`C` carry µm² and µm⁴ (Sellmeier: µm²), even though the grid is in nm — a
+fit exported in nm² must be converted before it is written here.
+
+## Band-edge absorption: the Urbach tails
+
+`CauchyUrbach` and `SellmeierUrbach` add an absorption tail for photon
+energies below the gap, i.e. wavelengths **above** `lambda_g`; at and below
+`lambda_g` the tail is exactly zero. The absorption inverts to a small
+positive `k` that decays away from the edge:
 
 ```python
 import numpy as np
-import matplotlib.pyplot as plt
-from cauchy_sellmeier import CauchyUrbach
+from navette.materials import MaterialSpec, evaluate
 
-# Create material with band gap at 400nm
-mat = CauchyUrbach(
+tl = MaterialSpec("CauchyUrbach", dict(
     A=2.5, B=0.02, C=0.0005,
-    alpha0=1e4, Eu=0.05, lambda_g=400
-)
-
-wavelength = np.linspace(300, 700, 400)
-nk = mat.complex_refractive_index(wavelength)
-
-# Plot n and k
-fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8))
-
-ax1.plot(wavelength, nk.real)
-ax1.axvline(mat.lambda_g, color='r', linestyle='--', label='Band gap')
-ax1.set_xlabel('Wavelength (nm)')
-ax1.set_ylabel('Refractive Index (n)')
-ax1.legend()
-ax1.grid(True)
-
-ax2.plot(wavelength, nk.imag)
-ax2.axvline(mat.lambda_g, color='r', linestyle='--', label='Band gap')
-ax2.set_xlabel('Wavelength (nm)')
-ax2.set_ylabel('Extinction Coefficient (k)')
-ax2.set_yscale('log')
-ax2.legend()
-ax2.grid(True)
-
-plt.tight_layout()
-plt.show()
-
-# Study effect of Urbach energy
-Eu_values = [0.03, 0.05, 0.07, 0.10]
-plt.figure(figsize=(10, 6))
-
-for Eu in Eu_values:
-    mat.set_param('Eu', Eu)
-    nk = mat.complex_refractive_index(wavelength)
-    plt.plot(wavelength, nk.imag, label=f'Eu = {Eu} eV')
-
-plt.axvline(400, color='k', linestyle='--', alpha=0.5)
-plt.xlabel('Wavelength (nm)')
-plt.ylabel('Extinction Coefficient (k)')
-plt.legend()
-plt.yscale('log')
-plt.grid(True)
-plt.title('Effect of Urbach Energy on Absorption')
-plt.show()
+    alpha0=1.0e4, Eu=0.05, lambda_g=400.0,
+))
+wl = np.array([380.0, 420.0, 550.0, 700.0])
+nk = evaluate(tl, wl)
+print(nk.real)
+print(nk.imag)                        # 0 below the edge, then decaying tail
+assert nk.imag[0] == 0.0              # 380 nm is above the gap energy
+assert nk.imag[1] > nk.imag[2] > nk.imag[3] > 0.0
 ```
 
----
+```
+[2.66248341 2.62944709 2.57157981 2.54289879]
+[0.00000000e+00 1.74582241e-05 1.98867470e-11 1.61262695e-15]
+```
 
-## Sellmeier Model
+`alpha0` is the model's absorption scale (1/cm), `Eu` the Urbach energy in
+eV and `lambda_g` the gap wavelength in nm, matching the tail's definition
+in `navette::materials::common`.
 
-### BK7 Glass Example
+## Oscillator models
+
+Oscillator models evaluate ε(ω) and derive κ from it; the same spec serves
+a fit (`material[TiO2].A`) and a solve.
 
 ```python
 import numpy as np
-from cauchy_sellmeier import Sellmeier
+from navette.materials import MaterialSpec, evaluate
 
-# ===== BK7 OPTICAL GLASS (Schott) =====
-# Individual parameters
-mat_bk7 = Sellmeier(
-    B1=1.03961212,
-    C1=0.00600069867,
-    B2=0.231792344,
-    C2=0.0200179144,
-    B3=1.01046945,
-    C3=103.560653
-)
+wl = np.linspace(400.0, 700.0, 5)
+lor = MaterialSpec("Lorentz", dict(osc=[(3.2, 0.1, 1.0)], epsilon_inf=1.0))
+print(evaluate(lor, wl))
 
-# Or dict-based
-params_bk7 = {
-    'B1': 1.03961212, 'C1': 0.00600069867,
-    'B2': 0.231792344, 'C2': 0.0200179144,
-    'B3': 1.01046945, 'C3': 103.560653
-}
-mat_bk7 = Sellmeier(params=params_bk7)
+tau = MaterialSpec("TaucLorentz", dict(
+    Eg=1.2, osc=[(122.0, 3.45, 2.54)], epsilon_inf=1.15,
+))                                          # amorphous silicon
+print(evaluate(tau, wl))
 
-# ===== COMPUTE DISPERSION =====
-wavelength = np.linspace(400, 700, 100)
-nk = mat_bk7.complex_refractive_index(wavelength)
-
-# Print refractive indices at standard wavelengths
-standard_wavelengths = {
-    'd-line': 587.56,  # Yellow (Helium)
-    'F-line': 486.13,  # Blue (Hydrogen)
-    'C-line': 656.27   # Red (Hydrogen)
-}
-
-for name, wvl in standard_wavelengths.items():
-    nk_temp = mat_bk7.complex_refractive_index(np.array([wvl]))
-    print(f"{name} ({wvl:.2f} nm): n = {nk_temp[0].real:.6f}")
-
-# Expected for BK7:
-# d-line (587.56 nm): n ≈ 1.5168
-# F-line (486.13 nm): n ≈ 1.5224
-# C-line (656.27 nm): n ≈ 1.5143
+gold = MaterialSpec("DrudeLorentz", dict(
+    omega_p=9.0, gamma=0.07, epsilon_inf=9.5, osc=[(2.5, 0.5, 1.0)],
+))
+print(evaluate(gold, wl))
 ```
 
-### Two-Term Sellmeier
+A metal's `n` at visible wavelengths comes out below 1 and `k` grows — the
+expected Drude behaviour, not a units error.
 
-```python
-# Many materials only need B1, B2, C1, C2 (B3, C3 default to 0)
-mat_simple = Sellmeier(
-    B1=1.0,
-    C1=0.01,
-    B2=0.3,
-    C2=0.05
-)
-# B3 and C3 automatically set to 0.0
+## Measured tables
 
-print(mat_simple.B3)  # 0.0
-print(mat_simple.C3)  # 0.0
-```
-
-### Material Comparison
+`Table` takes measured data as two `(wavelengths, values)` pairs. The `k`
+table must hold one value per `n` grid point — the kernel pairs them
+positionally — so a `k` measurement taken on a different grid has to be
+resampled onto the `n` grid first. Interpolation is linear only; a
+spline-fitted table is resampled offline, and a non-linear
+`interpolation_type_n`/`interpolation_type_k` is refused rather than
+silently reinterpreted.
 
 ```python
 import numpy as np
-import matplotlib.pyplot as plt
-from cauchy_sellmeier import Sellmeier
+from navette.materials import MaterialSpec, evaluate
 
-# Define several optical glasses
-glasses = {
-    'BK7': {
-        'B1': 1.03961212, 'C1': 0.00600069867,
-        'B2': 0.231792344, 'C2': 0.0200179144,
-        'B3': 1.01046945, 'C3': 103.560653
-    },
-    'SF11': {
-        'B1': 1.73759695, 'C1': 0.0131887070,
-        'B2': 0.313747346, 'C2': 0.0623068142,
-        'B3': 1.89878101, 'C3': 155.23629
-    },
-    'Fused Silica': {
-        'B1': 0.6961663, 'C1': 0.0684043**2,
-        'B2': 0.4079426, 'C2': 0.1162414**2,
-        'B3': 0.8974794, 'C3': 9.896161**2
-    }
-}
-
-wavelength = np.linspace(400, 1000, 300)
-
-plt.figure(figsize=(12, 6))
-for name, params in glasses.items():
-    mat = Sellmeier(params=params)
-    nk = mat.complex_refractive_index(wavelength)
-    plt.plot(wavelength, nk.real, label=name, linewidth=2)
-
-plt.xlabel('Wavelength (nm)')
-plt.ylabel('Refractive Index (n)')
-plt.title('Dispersion Curves for Common Optical Glasses')
-plt.legend()
-plt.grid(True, alpha=0.3)
-plt.show()
+si = MaterialSpec("Table", dict(
+    n_data=(np.array([400.0, 550.0, 700.0]), np.array([5.57, 4.08, 3.78])),
+    k_data=(np.array([400.0, 550.0, 700.0]), np.array([0.387, 0.041, 0.011])),
+    n_factor=1.0, k_factor=1.0,
+))
+print(evaluate(si, np.array([400.0, 550.0, 700.0])))
 ```
 
----
+`n_factor` / `k_factor` scale the table without editing it — the hooks a
+material group or an uncertainty study uses.
 
-## SellmeierUrbach Model
+## Free-form models
 
-### Semiconductor Material Example
+The three free-form models make their own data the parameters, which is
+what a dispersion fit frees. `PointWise` interpolates linearly and holds
+the ends; `Spline` offers `pchip`/`makima`/`linear`; `BSplineEps` fits ε₂
+as a cubic B-spline and derives ε₁ by Kramers-Kronig.
 
 ```python
 import numpy as np
-from cauchy_sellmeier import SellmeierUrbach
+from navette.materials import MaterialSpec, evaluate
 
-# ===== ZnO SEMICONDUCTOR =====
-mat_zno = SellmeierUrbach(
-    # Sellmeier coefficients
-    B1=1.4313,
-    C1=0.01,
-    B2=0.65,
-    C2=0.025,
-    B3=0.0,
-    C3=0.0,
-    # Urbach parameters
-    alpha0=1e5,      # High absorption at band edge
-    Eu=0.06,         # Urbach energy
-    lambda_g=380     # UV band gap
-)
+wl = np.array([400.0, 475.0, 550.0, 625.0, 700.0])
+pw = MaterialSpec("PointWise", dict(
+    wavelengths=[400.0, 550.0, 700.0],
+    n=[2.4, 2.3, 2.25],
+    k=[0.0, 0.0, 0.001],
+))
+print(evaluate(pw, wl))
 
-# ===== COMPUTE FULL SPECTRUM =====
-wavelength = np.linspace(300, 800, 500)
-nk = mat_zno.complex_refractive_index(wavelength)
+sp = MaterialSpec("Spline", dict(
+    wavelengths=[400.0, 550.0, 700.0],
+    n=[2.4, 2.3, 2.25],
+    k=[0.0, 0.0, 0.001],
+    method="pchip",
+))
+print(evaluate(sp, wl))
 
-# Analyze transparency window
-transparent_region = nk.imag < 1e-3
-print(f"Transparent from {wavelength[transparent_region].min():.1f} nm")
-print(f"to {wavelength[transparent_region].max():.1f} nm")
-
-# Refractive index in transparent region
-n_avg = nk[transparent_region].real.mean()
-print(f"Average n in transparent region: {n_avg:.3f}")
+bs = MaterialSpec("BSplineEps", dict(
+    energies=[1.0, 2.0, 3.0, 4.0],
+    eps2=[0.0, 1.0, 0.5, 0.0],
+    epsilon_inf=1.0,
+))
+print(evaluate(bs, wl))
 ```
 
-### Parameter Optimization Example
+A negative knot value is not an error case for `k` or `eps2`: both are read
+as `max(value, 0)` inside the model, because a fit may explore a negative
+coefficient and absorption cannot be negative.
+
+## Effective media and roughness
+
+The six mixing rules compose **specs**, so a mixed oxide on a graded host is
+one spec rather than a preprocessing step. `fraction` is the inclusion
+volume fraction; it is not clamped here, so keep it in 0–1. Mori-Tanaka
+takes a depolarisation `L` (default 1/3) and the power law an exponent
+`alpha` (default 0.5).
 
 ```python
 import numpy as np
-from scipy.optimize import minimize
-from cauchy_sellmeier import SellmeierUrbach
+from navette.materials import MaterialSpec, evaluate
 
-# Experimental data (wavelength in nm, refractive index)
-wvl_exp = np.array([400, 450, 500, 550, 600, 650, 700])
-n_exp = np.array([2.45, 2.42, 2.40, 2.38, 2.37, 2.36, 2.35])
+wl = np.linspace(400.0, 700.0, 5)
+sio2 = MaterialSpec("Sellmeier", dict(
+    B1=0.6961663, C1=0.0684043 ** 2,
+    B2=0.4079426, C2=0.1162414 ** 2,
+    B3=0.8974794, C3=9.896161 ** 2,
+))
+tio2 = MaterialSpec("Cauchy", dict(A=2.35, B=0.016, C=0.0004))
 
-# Initial guess for parameters
-initial_params = {
-    'B1': 1.0, 'C1': 0.01,
-    'B2': 0.5, 'C2': 0.02,
-    'B3': 0.0, 'C3': 0.0,
-    'alpha0': 1e4, 'Eu': 0.05, 'lambda_g': 380
-}
+mix = MaterialSpec("Bruggeman", dict(host=sio2, inclusion=tio2, fraction=0.35))
+print(evaluate(mix, wl).real)                 # between 1.46 and 2.35
 
-def objective_function(x):
-    """Minimize difference between model and experiment."""
-    params = {
-        'B1': x[0], 'C1': x[1],
-        'B2': x[2], 'C2': x[3],
-        'B3': 0.0, 'C3': 0.0,
-        'alpha0': initial_params['alpha0'],
-        'Eu': initial_params['Eu'],
-        'lambda_g': initial_params['lambda_g']
-    }
-    
-    mat = SellmeierUrbach(params=params)
-    nk_model = mat.complex_refractive_index(wvl_exp)
-    
-    # Mean squared error
-    mse = np.mean((nk_model.real - n_exp)**2)
-    return mse
+mix_mt = MaterialSpec("MoriTanaka", dict(
+    host=sio2, inclusion=tio2, fraction=0.35, L=0.2,
+))
+print(evaluate(mix_mt, wl).real)
 
-# Optimize
-x0 = [initial_params['B1'], initial_params['C1'],
-      initial_params['B2'], initial_params['C2']]
-
-result = minimize(objective_function, x0, method='Nelder-Mead')
-
-print(f"Optimized parameters:")
-print(f"B1 = {result.x[0]:.6f}")
-print(f"C1 = {result.x[1]:.6f}")
-print(f"B2 = {result.x[2]:.6f}")
-print(f"C2 = {result.x[3]:.6f}")
-print(f"Final MSE = {result.fun:.6e}")
+rough = MaterialSpec("Roughness", dict(bottom=sio2, top=tio2))
+print(evaluate(rough, wl).real)               # the EMA interface layer
 ```
 
----
+Nesting is recursive: `host` and `inclusion` are themselves specs (or
+mappings), so a graded composite is built the same way as a plain one.
 
-## Config File Best Practices
+## Using a material in a solve
 
-### JSON Material Library
-
-```json
-{
-  "materials": {
-    "PMMA": {
-      "model": "Cauchy",
-      "params": {
-        "A": 1.4893,
-        "B": 0.00356,
-        "C": 0.0
-      },
-      "wavelength_range": [400, 800],
-      "category": "polymer"
-    },
-    "BK7": {
-      "model": "Sellmeier",
-      "params": {
-        "B1": 1.03961212,
-        "C1": 0.00600069867,
-        "B2": 0.231792344,
-        "C2": 0.0200179144,
-        "B3": 1.01046945,
-        "C3": 103.560653
-      },
-      "wavelength_range": [365, 2325],
-      "category": "optical_glass"
-    },
-    "GaN": {
-      "model": "SellmeierUrbach",
-      "params": {
-        "B1": 1.75,
-        "C1": 0.01,
-        "B2": 0.87,
-        "C2": 0.03,
-        "B3": 0.0,
-        "C3": 0.0,
-        "alpha0": 5e4,
-        "Eu": 0.07,
-        "lambda_g": 365
-      },
-      "wavelength_range": [350, 800],
-      "category": "semiconductor"
-    }
-  }
-}
-```
-
-### Python Loader
+Evaluate the spec on the solve grid and stack the rows: ambient, films,
+substrate — thickness 0 for the two half-spaces.
 
 ```python
-import json
 import numpy as np
-from cauchy_sellmeier import Cauchy, CauchyUrbach, Sellmeier, SellmeierUrbach
+from navette.materials import MaterialSpec, evaluate
+from navette.smatrix.smatrix import Request, ScatterMatrix
 
-# Map model names to classes
-MODEL_MAP = {
-    'Cauchy': Cauchy,
-    'CauchyUrbach': CauchyUrbach,
-    'Sellmeier': Sellmeier,
-    'SellmeierUrbach': SellmeierUrbach
-}
+wl = np.linspace(400.0, 700.0, 61)
+hfo2 = MaterialSpec("Cauchy", dict(A=1.95, B=0.016, C=0.0004))
+sio2 = MaterialSpec("Konstant", dict(n=1.46))
 
-def load_material(filename, material_name):
-    """Load material from JSON database."""
-    with open(filename, 'r') as f:
-        db = json.load(f)
-    
-    mat_data = db['materials'][material_name]
-    model_class = MODEL_MAP[mat_data['model']]
-    
-    # Create material
-    mat = model_class(params=mat_data['params'])
-    
-    return mat, mat_data
-
-# Usage
-mat_bk7, info = load_material('materials.json', 'BK7')
-wavelength = np.linspace(*info['wavelength_range'], 200)
-nk = mat_bk7.complex_refractive_index(wavelength)
-
-print(f"Loaded {info['category']} material")
-print(f"Valid range: {info['wavelength_range'][0]}-{info['wavelength_range'][1]} nm")
+n = np.vstack([
+    np.ones_like(wl),
+    evaluate(hfo2, wl),
+    evaluate(sio2, wl),
+    np.full_like(wl, 1.52, dtype=complex),
+])
+d = [0.0, 60.0, 120.0, 0.0]
+sm = ScatterMatrix(n, d, wavelengths=wl, angles_deg=[0.0])
+rs = np.asarray(sm.compute(Request.RS)["Rs"]).ravel()
+print(rs.shape, rs.min(), rs.max())
 ```
 
----
+The synthesis drivers take the specs directly — `stack_from_layers`,
+`layer_from_material` and `run_needle` evaluate them internally with
+`navette.materials.evaluate` (`examples/dual_band_ar.py` is a full run).
 
-## Migration from v2 to v3
+## Config libraries (YAML / JSON)
 
-### Old Code (v2)
+A config library is a list of named `MaterialDefinition` entries. That route
+accepts **six** models only — `Konstant`, `TableMaterial`, `Cauchy`,
+`CauchyUrbach`, `Sellmeier`, `SellmeierUrbach` — with `TableMaterial` (not
+`Table`) and the tabulated data in the entry's `n_data`/`k_data` keys. Any
+other model is refused at construction (`Unknown model: …`), and oscillator
+models belong on the `MaterialSpec`/`evaluate` surface above, not in a
+library file.
+
 ```python
-# BEFORE: Dict required, redundant attributes
-params = {'A': 1.5, 'B': 0.01, 'C': 0.0001}
-mat = Cauchy(params)
+import numpy as np
+from navette.config import MaterialDefinition, material_provider_from_library
 
-# Direct attribute access (could cause sync issues)
-mat.A = 1.6  # params['A'] still 1.5 - BUG!
+wl = np.linspace(400.0, 700.0, 5)
+library = [
+    MaterialDefinition(data={
+        "name": "SiO2", "code": "L", "model": "TableMaterial",
+        "n_data": {"wavelengths": [400.0, 550.0, 700.0],
+                   "values": [1.4700, 1.4600, 1.4550]},
+        "k_data": {"wavelengths": [400.0, 550.0, 700.0],
+                   "values": [0.0, 0.0, 0.0]},
+        "params": {"n_factor": 1.0, "k_factor": 1.0},
+    }),
+    MaterialDefinition(data={
+        "name": "HfO2", "code": "H", "model": "Cauchy",
+        "params": {"A": 1.95, "B": 0.016, "C": 0.0004},
+    }),
+]
+provider = material_provider_from_library(library, wl)
+print(provider.get_nk("L"))
+print(provider.get_nk("H"))
 ```
 
-### New Code (v3)
-```python
-# AFTER: Multiple options, single source of truth
-mat = Cauchy(A=1.5, B=0.01, C=0.0001)  # NEW
-mat = Cauchy(params={'A': 1.5, 'B': 0.01, 'C': 0.0001})  # Still works
+The provider keys are the material **codes** (`use_code_map=True`), which is
+what `layer_from_config`, `structure_from_config` and
+`pipeline_from_config` look up. A material entry also takes
+`thickness_bounds={"min_nm": ..., "max_nm": ...}`, the deposition interval
+that replaces the run's global clamp for films of that material.
 
-# Safe modification through set_param
-mat.set_param('A', 1.6)  # Cache invalidated, always consistent
-print(mat.A)  # 1.6 - property reflects self.params['A']
-```
+## Limits worth knowing
 
----
-
-## Performance Notes
-
-- Property access (`mat.A`) vs dict lookup (`self.params['A']`): ~2-3 ns difference
-- Negligible for optical calculations (dominated by interpolation/computation)
-- Single source of truth prevents bugs worth the tiny overhead
-- JIT-compiled numba functions handle heavy computation efficiently
+- `Table` interpolation is linear-only; `interpolation_type_n` /
+  `interpolation_type_k` values other than `"linear"` are refused, and
+  `k_data` must hold one value per `n_data` grid point.
+- Cauchy/Sellmeier polynomial coefficients carry µm, not nm.
+- `BSplineEps` needs at least four energies; `UBF` needs `Eu > 0`.
+- A negative `k` evaluates here but is refused by every solve door as optical
+  gain.
+- Wavelength grids are per-evaluation: nothing memoizes across grids, so a
+  spec evaluated on a new grid costs a new evaluation.

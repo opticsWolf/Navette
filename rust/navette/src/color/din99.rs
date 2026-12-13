@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/din99.rs
 //! DIN99 colour difference (DIN 6176).
 //!

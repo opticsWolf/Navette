@@ -5,7 +5,7 @@
 [![PyPI](https://img.shields.io/pypi/v/navette?logo=pypi&logoColor=white&label=PyPI)](https://pypi.org/project/navette/)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?logo=rust)](rust/navette/Cargo.toml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white)](pyproject.toml)
-[![License: LGPL-3.0-or-later](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue)](COPYING.LESSER)
+[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 [![CI](https://github.com/opticsWolf/Navette/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/opticsWolf/Navette/actions/workflows/ci.yml)
 
 **Navette** is a high-performance, physically rigorous 1D optical engine designed for the simulation of light propagation in stratified media. Built on a modern **Scattering Matrix (S-matrix)** architecture, it offers a numerically stable and vectorized alternative to traditional Transfer Matrix Methods (TMM).
@@ -42,12 +42,18 @@ against the numba reference implementation this engine replaced.
 | Batch `unweave_collection` | **1.15-2.29x** faster than before R5.1; still the one path that can trail the reference at extreme key counts | `navette_spectral_bench` |
 | One LM thickness optimize (synthesis), with needle re-fold | **2.1 ms**, re-fold **9.1 %** overhead | `bench_refold` |
 | One needle insertion, AR coating, 61 lambda, 4 -> 26 films | scan **2.2-2.6 ms**; LM re-optimize **19-66 ms** -- the scan is ~4 % of an insertion | `bench_needle_insertion` |
+| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **31-51 % faster** than before the 0.12 speed-up passes and **bit-identical** (1 / 16 / 32 threads: -51 / -42 / -31 %) | `bench_conditions.py` |
+| Analytic / finite-difference thickness refinement, same design | **34-57 % faster**, bit-identical (analytic -38 / -41 / -34 %, finite differences -57 / -54 / -44 %) | `bench_conditions.py` |
 | Structure grid assert | **0.9 us** | `bench_grid_assert` |
 
 Two caveats kept deliberately visible: small grids (under ~2 000 points) are
 dispatch-bound and still behind the numba kernel; and in needle synthesis the
 time goes to the thickness re-optimization after each insertion, not to the
-needle scan, so a faster scan would barely move a design run.
+needle scan, so a faster scan would barely move a design run. The 0.12 gains
+are smallest on graded layers, on tiny problems at many threads, and on stacks
+whose neighbouring materials do not alternate (the alternating-layer reuse then
+does not apply); the reports, the 17-case matrix behind those rows and the two
+measured-but-unapplied patches are in [docs/perf/](docs/perf/README.md).
 
 ### 3. Partial Coherence Support
 
@@ -153,9 +159,11 @@ Navette doesn't just simulate — it synthesizes, with the classic **needle meth
 
 - **Multi-domain Targets**: One joint merit over spectral, angular, and CIE color demands — multiple angles, illuminants with own-white metamerism control, and per-target wavelength windows — all folded into the needle gradient with analytic chain-rule terms, so a single run designs for daylight and showroom light at once.
 
+- **Color Demands You Can Tune**: A `ColorTarget` integrates one front R/T curve against an illuminant × observer pair and compares the result with a reference. `Channels` takes a scalar `tolerances` or one value per coordinate, and a `None` entry ignores that coordinate (score x and y of `XyY`, not Y). `DeltaUV` measures CIE 1976 u′v′ distance (the `uv76` quantity) and ignores lightness; `DeltaAB` measures Lab √(Δa\*² + Δb\*²), LCh references included; `DeltaE2000` takes `kL`, `kC` and `kH`. `reference="white"` resolves once against the illuminant's own white, `reference_illuminant` compares a chromaticity demand against a different named or explicit white while the sample keeps its own light, and a named distance takes a finite nonnegative `within` radius that penalizes only the distance beyond it. Compatibility rules, the white-reference table and radius semantics: [docs/spectralweave-target-kinds.md](docs/spectralweave-target-kinds.md).
+
 - **Polarization and Dispersion Targets**: Besides intensity, absorptance, phase, differential phase, retardance (`RetR`/`DeltaR`) and colour, synthesis scores the front s/p intensity ratio, extinction ratio and diattenuation (`RatioR/T`, `ExtR/T`, `DiattR/T`), the ellipsometric Ψ (`PsiR/T`), the group delay and its ω derivatives (`GDR/T`, `GDDR/T`, `TODR/T`, `FODR/T` × s/p, in fs^n), and the Stokes vector and degree of polarization of the reflected or transmitted light for an input state (`S0R`…`S3R`, `DOPR`, `S0T`…`S3T`, `DOPT`, with `stokes_input=(q1, q2, q3)` on the target, partial polarization allowed). Each is checked against the engine's own observable at the same point (`DiattR` against `Diattenuation_R`, `DOPR` against `DOP_R`; the dispersion targets equal `GD_R_s`…`FOD_T_p` bit for bit), and each comes with an analytic LM Jacobian and an analytic needle fold, pinned against the merit slope. The full table of what can be targeted, on a coherent stack and through a plate, is measured in CI: [docs/spectralweave-target-kinds.md](docs/spectralweave-target-kinds.md).
 
-- **Normalization You Can Read Raw**: Every demand is self-normalized when it is ingested, so heterogeneous curves weigh comparably. `normalization_mode="linear"` (and `auto` when it resolves linear) divides by **one mean for the whole curve**, so `tolerances=0.005` on an R ≈ 0.45 % curve is a window of ±2.25e-5 raw R, and the fallback `r` box is ±tolerances × that mean. `normalization_mode="absolute"` is the same arithmetic with `nf = 1`: `tolerances` and `band` are raw units of the quantity at every level, which is the usual reading for R/T/A error bars. An R/T/A/RB/TB/AB curve that resolves linear with `nf > 20` (mean below 0.05) raises a `UserWarning` naming the factor at either compile door (`TargetCollection.build_weaver()`, `build_merit_spec()`); `phase=True` demands are exempt, and a mode string outside `auto`/`linear`/`log`/`phase`/`complex`/`absolute` is refused at intake instead of resolving as `auto`. See [docs/spectralweave-target-kinds.md](docs/spectralweave-target-kinds.md).
+- **Normalization You Can Read Raw**: Normalization applies to spectral and angular curves alike, once per curve — one `(mode, nf)` for the whole curve — so heterogeneous demands weigh comparably. The default `normalization_mode="auto"` picks **log** for a strictly positive curve spanning at least 100×, and **raw** (`nf = 1`) for R/T/A/RB/TB/AB otherwise, so `tolerances` and `band` are units of the quantity at every level (the usual reading for R/T/A error bars). Relative linear scaling — explicit `linear`, and `auto`'s fallback for every other label — divides by **one mean absolute value per curve**, so `tolerances=0.005` on an R ≈ 0.45 % curve is a window of ±2.25e-5 raw R (222× tighter than written), the `r` box is ±tolerances × that mean, and a signed curve's branches no longer cancel. Below a mean magnitude of 1e-12 relative scaling **refuses**, naming `"absolute"`, instead of dividing by round-off. Above it, explicit `linear` on a bounded intensity whose factor exceeds 20 (mean below 0.05) warns with the factor: `build_merit_spec()` skips that warning for `phase=True` demands, whose factor compilation drops, but the low-level weaver behind `build_weaver()` reads the mode string alone and applies no such exemption in general. Unknown modes are refused at intake. **Migrating from 0.11:** an R/T/A/RB/TB/AB target that relied on relative weighting must now name `normalization_mode="linear"`; `absolute` is unchanged, and signed labels (S1–S3, Diatt) scale by the mean absolute value. See [docs/spectralweave-target-kinds.md](docs/spectralweave-target-kinds.md).
 
 - **One Design, Several Surroundings**: A coating measured bare and then laminated is two optical problems with one set of films. `run_needle(design={...}, environments=[...])` defines the films **once**, as a named design segment, and lists what sits around them in each environment; one optimization moves one set of thicknesses against every environment's demands at the same time, so the films cannot drift apart. Demands carry an `environment=` tag; an unknown name refuses, naming the roster, because scoring against the wrong surroundings looks like a physics result rather than a mistake. The needle sees all of them at once — each environment scans its own assembly and a site in the shared design is routed by parameter into a shared bucket, so the candidate that lands is the one that helps the joint merit, not the first environment. Cost is honest and linear: K environments means K assemblies and K solves per evaluation. The same design writes as a program document (`design:` / `environments:` sections) and compiles through the same compiler — the two spellings land on identical merit bits.
 
@@ -265,18 +273,27 @@ Navette/
 │   ├── structure/            # stacks, architect (native model + thin wrappers)
 │   ├── synthesis/            # needle pipeline driver (native DesignStack)
 │   ├── config/               # native-validated holders, program documents
-│   └── data/CIE/             # bundled reference spectra
+│   └── data/                 # Python access to the embedded CIE catalog
 ├── rust/                     # Rust sources: one engine crate + bindings
 │   ├── navette/              # pure-Rust engine (color/interpolate/materials/
 │   │                         # smatrix/spectralweave/structure modules;
 │   │                         # published as `navette` on crates.io)
+│   │   └── data/CIE/         # canonical CIE reference tables
 │   └── navette-py/           # PyO3 aggregator -> navette._navette (one wheel)
 ├── validation/               # tests, parity, benches, goldens + references (see validation/README.md)
 ├── tools/check_exposure.py   # bidirectional exposure lint (CI)
-├── examples/  docs/plans/  benchmarks/
+├── examples/  docs/plans/  docs/perf/  benchmarks/
 ```
 
 ### Install & build
+
+Use `navette.data.cie_names()` to list the bundled CIE tables and
+`navette.data.load_cie_table(key)` to read one as NumPy arrays. The Rust API
+is `navette::color::cie`. Rust consumers can set `default-features = false`
+to omit the catalog while retaining the D65 and CIE 1931 2° defaults.
+See the [CIE data attribution](rust/navette/data/NOTICE). The 0.11
+`navette.data.data_path` is gone in 0.12; `load_cie_table()` reads the
+embedded tables directly.
 
 ```powershell
 # Single aggregated native extension (navette._navette, all engines):
@@ -321,6 +338,36 @@ Rust function is exposed via PyO3, so Python can drive the whole engine.
 `tools/check_exposure.py` enforces this both ways in CI (see
 docs/plans/exposure_audit.md).
 
+The incidence angle follows the same split. The Rust `Solver` accepts an
+angle grid as `Radians`, or as both `sin θ` and `cos θ`. What precision is
+lost near grazing is lost in the **cosine reconstruction**, not in the
+sine: the sine-only constructor `Solver::new` recovers
+`cos θ = sqrt(1 - sin²θ)`, whose smallest nonzero step just below 90° is
+about 1.5e-8 — the last ~1e-6° of incidence is therefore not
+representable. `Solver::new_with_cos` takes the cosine as well, with each
+`(sin, cos)` pair checked against `sin² + cos² = 1` within 1e-9 and every
+cosine finite in `[0, 1]`. Python exposes both shapes: `ScatterMatrix` and
+the native `Solver` take `angles_deg` or `angles_rad` and derive the two
+components from the angle (so their solves and needle gradients use the
+exact cosine), while the low-level array kernels `core_engine` and
+`needle_engine` take the sine as their `sin_theta_arr` argument and accept
+an optional, matching-length `cos_theta=` array. The synthesis context
+(`SmatrixContext`) stores its angle grid as sines and reconstructs the
+cosine, so a synthesis forward model keeps the cosine-reconstruction limit
+at grazing.
+
+The CIE data keeps the same split. The 97 DataCite tables live once, in
+the engine crate (`rust/navette/data/CIE/`), behind the default
+`cie-data` cargo feature: the engine compiles them into the binary and
+exposes keys, raw JSON, parsed tables and typed illuminant/observer
+accessors through `navette::color::cie`. Python holds no copy of its own
+— `navette.data` is a loader over the native module
+(`navette._color::cie_table_names` and `cie_table_text`), so
+`load_cie_table()` hands back exactly the arrays Rust parses, and the
+wheel's tables cannot drift from the crate's. The compact D65 and CIE
+1931 2° tables the color kernel always needs are compiled in whether or
+not the catalog is.
+
 ### CI
 
 `.github/workflows/ci.yml` runs on every push and pull request:
@@ -355,7 +402,7 @@ builds wheels (Linux/Windows/macOS) and publishes to PyPI (trusted
 publisher) + crates.io (token), leaf crates first.
 
 ```powershell
-maturin build --release   # -> target/wheels/navette-0.11.0-*.whl (single wheel, all engines)
+maturin build --release   # -> target/wheels/navette-0.12.0-*.whl (single wheel, all engines)
 ```
 
 There is a seventh site the gate does not see: the wheel filename in the
@@ -385,12 +432,14 @@ quietly replaced by a different solver.
 | `"builtin"` (default) | This crate's bounded Levenberg-Marquardt: QR step solve, gain-ratio damping, analytic Jacobian. Bounds are enforced by vetoing and clamping the solved step, so a thickness **may finish exactly on a bound** — which is how the synthesis loop learns a film wants removing. |
 | `"trf"` | Trust-region reflective (Branch-Coleman-Li), the reference method for *bounded* least squares and the same algorithm as `scipy.optimize.least_squares(method="trf")`. Hand-rolled, no dependency, always available. Bounds enter the subproblem rather than clipping its answer, so a boundary optimum is handled by construction — but its iterates are strictly interior, so it stops one ULP short of a bound instead of on it. `lambda_*` and `damping` do nothing here. |
 
-#### Optional cargo features
+#### Cargo features
 
-Off by default, so a standard wheel pulls no extra dependencies.
+`cie-data` is on by default and is what the wheel ships; the optimizer
+backends below are off, so a standard wheel pulls no extra dependencies.
 
 | Feature | What it adds |
 |---|---|
+| `cie-data` (default) | The full 97-table CIE catalog inside the engine crate: `navette::color::cie` in Rust, `navette.data` in Python, and the named illuminants and observers color targets accept. `default-features = false` drops the catalog and keeps the compact D65 and CIE 1931 2° tables, which are always compiled in. |
 | `opt-minpack-lm` | `LmConfig(backend="minpack_lm")` — the `levenberg-marquardt` crate (MINPACK `lmdif`-derived, MIT), as a reference to compare the built-in LM against. Unbounded, so it runs on an interior reparametrization: its optima are strictly inside the thickness box, where the built-in's may sit exactly on it. |
 | `opt-argmin` | `LmConfig(backend="argmin_gauss_newton")` and `"argmin_trust_region"` — two solvers from the argmin ecosystem (MIT/Apache-2.0), as **baselines**, not as candidates. Both unbounded. The Gauss-Newton one is undamped, so it raises as soon as `JᵀJ` is singular — a film driven toward zero thickness is enough — and it refuses two of the three refold starts in `validation/review/lm_check.py`. The trust region finds the right optimum but has no convergence test of its own, so it always runs the full `max_iterations`: 218–393 residual evaluations where `"trf"` takes 8–32. Shares `nalgebra` with `opt-minpack-lm`. |
 | `opt-basin` | `LmConfig(backend="basin_lm_qr")` and `"basin_trf"` — Basin's pivoted-QR LM and full trust-region reflective solver (MIT/Apache-2.0), using its plain `Vec` backend. LM uses the interior reparametrization, so a far start can saturate at a bound — reported as `StuckAtBound` rather than as convergence; full TRF handles bounds and fixed coordinates natively. It also adds basin's global methods to the fit engine's global stages: `"basin_de"`, `"de_inject"` and `"cma_es"` (the native `"de"` and `"de_best"` are in every build). See the [tolerance mappings, evaluation budgets, and comparisons](docs/basin-backends.md). |
@@ -401,7 +450,7 @@ maturin develop --release --features opt-argmin
 maturin develop --release --features opt-basin
 ```
 
-The released packages carry none of these. The PyPI wheels are built with
+The released packages carry none of the backends. The PyPI wheels are built with
 default features, so after `pip install navette`,
 `available_lsq_backends()` lists only `"builtin"` and `"trf"`. PyPI has no
 source distribution for pip to rebuild with a feature, so getting one means
@@ -410,8 +459,15 @@ that checkout. The crate on crates.io has the same defaults; a Rust user
 switches a backend on in `Cargo.toml`:
 
 ```toml
-navette = { version = "0.11", features = ["opt-basin"] }
+navette = { version = "0.12", features = ["opt-basin"] }
 ```
 
 Manual fallback: `cargo publish -p navette`;
 `maturin upload target/wheels/navette-X.Y.Z-*.whl`.
+
+### License
+
+Navette is licensed under the [Mozilla Public License 2.0](LICENSE) (MPL-2.0);
+0.11.0 and earlier were LGPL-3.0-or-later. The bundled CIE colorimetric data
+(`rust/navette/data/`, with the `NOTICE` beside them) are not ours to
+relicense and stay **CC-BY-SA 4.0**, as their upstream labels require.

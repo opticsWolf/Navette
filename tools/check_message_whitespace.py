@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Message hygiene scanner: lost line-continuations and forbidden non-ASCII.
 
 `format!` message literals are user-facing error text. When a literal is

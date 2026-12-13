@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! # navette_color
 //!
 //! Rust rewrite of the Loom unified color engine — a parity port of
@@ -54,6 +54,7 @@
 //! the single `navette._navette` module built with `maturin develop` from the
 //! workspace root). This crate itself is pure Rust: no pyo3, no I/O.
 
+pub mod cie;
 pub mod common;
 pub mod composites;
 pub mod matrices;

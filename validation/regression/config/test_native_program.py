@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Native program loading twins the Python path, bitwise."""
 import json
 import numpy as np

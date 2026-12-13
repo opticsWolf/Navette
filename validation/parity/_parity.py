@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Shared helpers for the parity scripts under ``validation/parity/``.
 
 These files are dual-shaped on purpose: they run as plain scripts

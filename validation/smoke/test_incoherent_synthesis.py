@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """W6: synthesis through an incoherent plate (coatings on both faces)."""
 import numpy as np
 import pytest

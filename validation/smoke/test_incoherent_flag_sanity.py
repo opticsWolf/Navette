@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """0.7.12 (C3, C5): a flag that cannot mean what it says, and one that does nothing.
 
 Two warnings, neither an error, because in both cases the engine's behaviour

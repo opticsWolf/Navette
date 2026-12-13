@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Parity tests: assert Rust outputs against exact golden vectors produced by
 //! the Python reference engine (refgen/gen_golden.py).
 

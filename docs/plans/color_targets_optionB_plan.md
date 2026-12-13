@@ -4,7 +4,8 @@
 `DeltaE2000 | DeltaE76 | Channels`; defaults D65 + 1931 2°, all fields
 overridable; reflectance + transmittance in v1 (front; back refused with
 a clear error); **Option B** (dedicated gradient bucket); embed D65 +
-1931-2° tables in the crate with CI sync vs `src/navette/data/CIE/`.
+1931-2° tables in the crate with CI sync vs the CIE sources, now in
+`rust/navette/data/CIE/`.
 
 **Why B over A (recap):** numerically identical at the op point; B keeps
 `NeedleTargets` honest (no fake per-λ "targets"), keeps predicted-gain
@@ -22,15 +23,15 @@ Conventions: nm everywhere (solver grid = CMF grid units, no conversion);
 1. Extract minimal tables (script, checked in as `tools/extract_cie_defaults.py`):
    - `rust/navette/data/cmf_1931_2deg.json` —
      `{"wavelengths":[…471…],"x":[…],"y":[…],"z":[…]}` from
-     `src/navette/data/CIE/cmf/CIE_xyz_1931_2deg.json`
+     `rust/navette/data/CIE/cmf/CIE_xyz_1931_2deg.json`
      (`/data/lambda/values`, `/data/{x,y,z}_bar(lambda)/values`).
    - `rust/navette/data/illum_d65.json` —
      `{"wavelengths":[…],"values":[…]}` from
-     `src/navette/data/CIE/sds/CIE_std_illum_D65_S_D65.json`.
+     `rust/navette/data/CIE/sds/CIE_std_illum_D65_S_D65.json`.
 2. `rust/navette/data/NOTICE` — attribution: CIE data © CIE,
    CC-BY-SA 4.0 (as labeled upstream); tables unmodified, only
    reformatted. (Share-alike binds the *data files*, not the crate.)
-3. `tools/check_cie_sync.py` — re-extracts from `src/navette/data/CIE/`
+3. `tools/check_cie_sync.py` — re-extracts from `rust/navette/data/CIE/`
    and byte-compares against `rust/navette/data/`; nonzero exit on drift.
    Wire into CI (new `lint` job or the existing check step — wherever
    `check_exposure.py` runs; if exposure runs in CI, co-locate).

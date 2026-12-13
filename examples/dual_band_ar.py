@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """A dual-band anti-reflection coating: a VIS band and a NIR band.
 
 The coating must stay non-reflecting over the visible, 420-680 nm, and

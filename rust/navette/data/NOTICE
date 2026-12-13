@@ -1,16 +1,20 @@
 Embedded CIE reference data
 ===========================
 
-`cmf_1931_2deg.json`
-  CIE 1931 2° colour-matching functions x̄(λ), ȳ(λ), z̄(λ), 360-830 nm
-  (1 nm). Extracted from `src/navette/data/CIE/cmf/CIE_xyz_1931_2deg.json`.
+The JSON tables under CIE/ are data from the International Commission on
+Illumination (CIE). They include colour matching functions, chromaticity
+coordinates, luminous efficiency functions, illuminant spectra and the
+L41 reference spectrum. The tables are included without modification.
+See the dataset identifiers and attribution in each file's metadata.
 
-`illum_d65.json`
-  CIE standard illuminant D65 relative spectral power distribution.
-  Extracted from `src/navette/data/CIE/sds/CIE_std_illum_D65_S_D65.json`.
+Attribution: data © CIE, reproduced under Creative Commons
+Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+https://creativecommons.org/licenses/by-sa/4.0/
 
-Attribution: data © CIE, reproduced under CC-BY-SA 4.0 as labeled
-upstream. Values are unmodified; only the file envelope was reformatted
-(minimal `{wavelengths, …}` JSON) by `tools/extract_cie_defaults.py`.
-The share-alike obligation binds these data files, not the crate.
-`tools/check_cie_sync.py` (CI) fails loud on any drift vs the sources.
+The compact defaults contain unmodified values from these tables:
+
+- cmf_1931_2deg.json: CIE/cmf/CIE_xyz_1931_2deg.json
+- illum_d65.json: CIE/sds/CIE_std_illum_D65_S_D65.json
+
+The extraction script selects the kernel's columns and reformats the JSON.
+The sync check verifies the compact defaults against the source tables.

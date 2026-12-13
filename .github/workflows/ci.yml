@@ -23,6 +23,10 @@
 #   * tools/check_target_matrix.py (the supported-target table in
 #                                   docs/spectralweave-target-kinds.md is
 #                                   re-measured against the built extension)
+#   * tools/relicense_headers.py  (no live file still carries the old
+#                                   LGPL-3.0-or-later SPDX tag after the 0.12
+#                                   relicense; catches branches that merge in
+#                                   with the old header)
 #   * dependency floors               (R4.1: a floor with no wheel is fiction)
 #   * build_profile() == "release"    (R2.1: PEP 517 builds must be optimized)
 #   * cargo clippy -D warnings        (R2.3a: zero findings as of 0.6.6)
@@ -70,6 +74,9 @@ jobs:
 
       - name: cargo test --workspace
         run: cargo test --workspace
+
+      - name: Color kernel without the full CIE catalog
+        run: cargo test -p navette --lib --no-default-features
 
       - name: no compiler warnings
         env:
@@ -185,6 +192,9 @@ jobs:
 
       - name: supported-target matrix matches the code
         run: python tools/check_target_matrix.py
+
+      - name: no LGPL-3.0-or-later SPDX header survived the relicense
+        run: python tools/relicense_headers.py --check
 
   dependency-floors:
     # A declared floor is a promise: "this package works with at least this

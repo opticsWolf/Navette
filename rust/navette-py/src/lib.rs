@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Aggregated PyO3 bindings for Navette — builds the single
 //! `navette._navette` extension containing its native submodules:
 //!

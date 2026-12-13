@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Stokes / DOP targets in synthesis (W8.6): ``S0R``…``S3R``, ``DOPR``,
 ``S0T``…``S3T``, ``DOPT`` for an input state ``stokes_input``.
 
@@ -23,24 +23,26 @@ _LABELS = ["S0R", "S1R", "S2R", "S3R", "DOPR", "S0T", "S1T", "S2T", "S3T", "DOPT
 _Q = (0.3, 0.5, 0.2)
 
 
-def _spec(label, wl, values, tol, angle_deg, q=_Q, phase=False, pol="u", spectral=None):
+def _spec(label, wl, values, tol, angle_deg, q=_Q, phase=False, pol="u", spectral=None,
+          normalization_mode="auto"):
     tc = TargetCollection()
     tc.add(SpectralTarget(wl, values, np.full(wl.size, tol), pol, spectral or label,
-                          kind="e", phase=phase, angle_deg=angle_deg, stokes_input=q))
+                          kind="e", phase=phase, angle_deg=angle_deg, stokes_input=q,
+                          normalization_mode=normalization_mode))
     return build_merit_spec(tc)
 
 
 @pytest.mark.parametrize("label", _LABELS)
 def test_stokes_labels_refuse_what_they_cannot_mean(label):
-    z = np.zeros(_WL.size)
+    values = np.ones(_WL.size)  # Keep normalization valid while testing Stokes validation.
     with pytest.raises(ValueError, match="needs stokes_input"):
-        _spec(label, _WL, z, 1.0, 45.0, q=None)
+        _spec(label, _WL, values, 1.0, 45.0, q=None)
     with pytest.raises(ValueError, match='"u"'):
-        _spec(label, _WL, z, 1.0, 45.0, pol="p")
+        _spec(label, _WL, values, 1.0, 45.0, pol="p")
     with pytest.raises(ValueError, match="phase=True"):
-        _spec(label, _WL, z, 1.0, 45.0, phase=True)
+        _spec(label, _WL, values, 1.0, 45.0, phase=True)
     with pytest.raises(ValueError):
-        _spec(label, _WL, z, 1.0, 45.0, q=(1.0, 1.0, 0.0))  # |q| > 1
+        _spec(label, _WL, values, 1.0, 45.0, q=(1.0, 1.0, 0.0))  # |q| > 1
 
 
 def test_other_labels_take_no_stokes_input():
@@ -101,7 +103,7 @@ def _stack(ds, wl):
 def test_a_stokes_target_takes_the_analytic_path_to_the_reference(label):
     # Targets read off a reference stack put a merit-zero optimum a few nm
     # from the start; both Jacobian modes must find it.
-    flat = _spec(label, _WL, np.zeros(_WL.size), 1.0, 60.0)
+    flat = _spec(label, _WL, np.zeros(_WL.size), 1.0, 60.0, normalization_mode="absolute")
     value = np.asarray(flat.residuals(_ctx(flat, _WL).simulate(_stack(_REFERENCE, _WL))))
     spec = _spec(label, _WL, value, 0.01, 60.0)
     for jacobian in ("analytic", "fd"):

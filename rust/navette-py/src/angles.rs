@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! The one place a Python angle becomes a `Radians`.
 //!
 //! Every door that takes an incidence angle has two keyword-only arguments,

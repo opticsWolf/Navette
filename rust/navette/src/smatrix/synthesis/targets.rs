@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! synthesis::targets — typed target sets → native `MeritSpec`.
 //!
 //! Rust-first port of the Python `build_merit_spec` converter: typed
@@ -12,13 +12,15 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::color_merit::{ColorDemand, ColorDistance, ColorQuantity, ColorReference};
+use super::color_merit::{
+    ColorDemand, ColorDistance, ColorQuantity, ColorReference, ColorReferenceInput, ColorTolerances,
+};
 use super::merit::{
     ConstraintKind, CurveId, IntensityRatio, MeritKey, MeritSpec, MeritTarget, Radians,
     SimTransform, StokesDemand, StokesQuantity,
 };
 use super::weights::{ProfileRef, WeightProfile, check_point_weights};
-use crate::color::tables::default_tables;
+use crate::color::cie;
 use crate::spectralweave::opticalweaver::{OpticalKey, SpectralData};
 use crate::spectralweave::targetweaver::{TargetKind, TargetWeaver, check_norm_mode};
 
@@ -156,8 +158,7 @@ pub struct IllumTable {
     pub values: Vec<f64>,
 }
 
-/// Illuminant: "D65" (embedded default) or an explicit table. Anything
-/// else is refused (no registry to drift — the explicit-grid rule).
+/// Illuminant from [`cie::illuminant`] or an explicit table.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum IllumJson {
@@ -173,7 +174,7 @@ pub struct CmfTable {
     pub xyz: Vec<[f64; 3]>,
 }
 
-/// Observer: "1931_2deg" (embedded default) or an explicit table.
+/// Observer from [`cie::observer`] or an explicit table.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum CmfJson {
@@ -181,8 +182,7 @@ pub enum CmfJson {
     Table(CmfTable),
 }
 
-/// Reference shape that survives JSON: valid triple/scalar, or the raw
-/// value for a named refusal (a non-3 array never reaches ColorReference).
+/// A numeric reference, or a raw value for a named reference or shape error.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum ReferenceJson {
@@ -204,7 +204,21 @@ pub struct ColorTargetJson {
     pub observer: CmfJson,
     pub quantity: String,
     pub reference: ReferenceJson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_illuminant: Option<IllumJson>,
     pub distance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerances: Option<ColorTolerances>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<f64>,
+    #[serde(default = "d_weight", rename = "kL", skip_serializing_if = "is_unit")]
+    pub k_l: f64,
+    #[serde(default = "d_weight", rename = "kC", skip_serializing_if = "is_unit")]
+    pub k_c: f64,
+    #[serde(default = "d_weight", rename = "kH", skip_serializing_if = "is_unit")]
+    pub k_h: f64,
     /// Optional sample-integration window `[lo, hi]` nm (`None` = full
     /// overlap). Restricts the sample integral only — white stays the
     /// full-illuminant white, DomWl locus stays full-CMF. Wrong-length
@@ -244,6 +258,10 @@ pub struct ColorTargetJson {
     /// and look like a physics result.
     #[serde(default)]
     pub environment: Option<String>,
+}
+
+fn is_unit(value: &f64) -> bool {
+    *value == 1.0
 }
 
 fn d_color_kind() -> String {
@@ -677,14 +695,10 @@ struct Exported {
     integral: bool,
 }
 
-/// The normalization mode a target ingests with: phase labels are raw
-/// radians, Stokes labels are signed (never log, so `linear` unless the
-/// target asked for `absolute`), every other label keeps its own mode.
+/// Phase labels ingest raw. The shared resolver handles other labels.
 fn ingest_mode<'a>(spectral: &str, normalization_mode: &'a str) -> &'a str {
     if phase_only(spectral) {
         "phase"
-    } else if stokes(spectral).is_some() && normalization_mode != "absolute" {
-        "linear"
     } else {
         normalization_mode
     }
@@ -702,6 +716,7 @@ fn ingest_spectral(weaver: &TargetWeaver, t: &SpectralTarget) -> Result<(), Stri
         .ok_or_else(|| "Invalid kind (use 'e', 'a', 'b', 'r', or 'c')".to_string())?;
     check_norm_mode(&t.normalization_mode)?;
     let mode = ingest_mode(&t.spectral, &t.normalization_mode);
+    let res = TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)?;
     let key = OpticalKey::from((t.angle.get(), t.polarization.clone(), t.spectral.clone()));
     let frame = weaver.create_dedicated_frame(&t.wavelengths)?;
     frame.set_data(
@@ -711,13 +726,14 @@ fn ingest_spectral(weaver: &TargetWeaver, t: &SpectralTarget) -> Result<(), Stri
     )?;
     weaver.inner.inner.map_frame_to_key(&key, &frame);
     let count_norm = t.normalize_count.then_some(n as f64);
-    weaver.register_metadata(
+    weaver.register_metadata_resolved(
         frame.uid,
         key,
         &t.values,
         &t.tolerances,
         kind,
-        mode,
+        res.mode,
+        res.norm_factor,
         &band,
         t.weight,
         count_norm,
@@ -739,7 +755,7 @@ fn ingest_angular(weaver: &TargetWeaver, t: &AngularTarget) -> Result<(), String
     check_norm_mode(&t.normalization_mode)?;
     let mode = ingest_mode(&t.spectral, &t.normalization_mode);
     // Resolve normalization ONCE over the full curve and share it.
-    let shared = TargetWeaver::resolve_norm(&t.values, mode, &t.spectral);
+    let shared = TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)?;
     let (shared_mode, shared_nf) = (shared.mode, shared.norm_factor);
     let wl_point = vec![t.wavelength];
     let frame = weaver.create_dedicated_frame(&wl_point)?;
@@ -872,9 +888,10 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         "Din99" => ColorQuantity::Din99,
         "White" => ColorQuantity::White,
         "Yellow" => ColorQuantity::Yellow,
+        "uv76" => ColorQuantity::Uv76,
         q => {
             return Err(format!(
-                "color: unknown quantity {q:?} (one of 'Lab'|'XyY'|'LCh'|'Oklab'|'Y'|'DomWl'|'sRGB'|'Luv'|'XYZ'|'Din99'|'White'|'Yellow')."
+                "color: unknown quantity {q:?} (one of 'Lab'|'XyY'|'LCh'|'Oklab'|'Y'|'DomWl'|'sRGB'|'Luv'|'XYZ'|'Din99'|'White'|'Yellow'|'uv76')."
             ));
         }
     };
@@ -882,42 +899,36 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         "DeltaE2000" => ColorDistance::DeltaE2000,
         "DeltaE76" => ColorDistance::DeltaE76,
         "Channels" => ColorDistance::Channels,
+        "DeltaUV" => ColorDistance::DeltaUV,
+        "DeltaAB" => ColorDistance::DeltaAB,
         d => {
             return Err(format!(
-                "color: unknown distance {d:?} (one of 'DeltaE2000'|'DeltaE76'|'Channels')."
+                "color: unknown distance {d:?} (one of 'DeltaE2000'|'DeltaE76'|'Channels'|'DeltaUV'|'DeltaAB')."
             ));
         }
     };
-    let reference = match &t.reference {
-        ReferenceJson::Valid(r) => r.clone(),
-        ReferenceJson::Other(v) => {
+    let reference = match (&t.reference, &t.reference_illuminant) {
+        (ReferenceJson::Other(v), source) if v.as_str() == Some("white") => {
+            ColorReferenceInput::White(
+                source
+                    .as_ref()
+                    .map(|s| color_illuminant(s, "reference_illuminant"))
+                    .transpose()?,
+            )
+        }
+        (_, Some(_)) => {
+            return Err("color: reference_illuminant requires reference=\"white\".".to_string());
+        }
+        (ReferenceJson::Valid(r), None) => r.clone().into(),
+        (ReferenceJson::Other(v), None) => {
             return Err(format!(
-                "color: reference must be a [3] triple (scalar for 'Y'|'Yellow', [2] pair for 'DomWl'|'White'), got {v}."
+                "color: reference must be \"white\" or a [3] triple (scalar for 'Y'|'Yellow', [2] pair for 'DomWl'|'White'|'uv76'), got {v}."
             ));
         }
     };
-    let (illum_wl, illum) = match &t.illuminant {
-        IllumJson::Name(n) if n == "D65" => {
-            let d = default_tables();
-            (d.illum_wl.clone(), d.illum.clone())
-        }
-        IllumJson::Name(n) => {
-            return Err(format!(
-                "color: unknown illuminant {n:?} (supported names: 'D65'; or pass an explicit table)."
-            ));
-        }
-        IllumJson::Table(tab) => (tab.wavelengths.clone(), tab.values.clone()),
-    };
+    let (illum_wl, illum) = color_illuminant(&t.illuminant, "illuminant")?;
     let (cmf_wl, cmf) = match &t.observer {
-        CmfJson::Name(n) if n == "1931_2deg" => {
-            let d = default_tables();
-            (d.cmf_wl.clone(), d.cmf_xyz.clone())
-        }
-        CmfJson::Name(n) => {
-            return Err(format!(
-                "color: unknown observer {n:?} (supported names: '1931_2deg'; or pass an explicit table)."
-            ));
-        }
+        CmfJson::Name(n) => cie::observer(n).map_err(|err| format!("color: {err}"))?,
         CmfJson::Table(tab) => (tab.wavelengths.clone(), tab.xyz.clone()),
     };
     ColorDemand::new(
@@ -935,7 +946,16 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         t.yi_cz
             .unwrap_or(crate::smatrix::synthesis::color_merit::E313_CZ_D65_10),
         t.wavelength_range,
-    )
+    )?
+    .with_metric_options(t.tolerances.as_ref(), t.tolerance, [t.k_l, t.k_c, t.k_h])?
+    .with_radius(t.within)
+}
+
+fn color_illuminant(source: &IllumJson, field: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    match source {
+        IllumJson::Name(n) => cie::illuminant_for(n, field).map_err(|err| format!("color: {err}")),
+        IllumJson::Table(tab) => Ok((tab.wavelengths.clone(), tab.values.clone())),
+    }
 }
 
 /// One line per s-against-p demand (retardance, intensity ratio) whose
@@ -972,31 +992,32 @@ pub fn sp_contrast_warnings(set: &TargetSet) -> Vec<String> {
     out
 }
 
-/// One line per R/T/A demand whose linear normalization tightens its
-/// tolerances past `TIGHT_NF` (curve mean below 0.05): the tolerances read
-/// as fractions of a small mean, not as raw R/T/A. Resolved exactly as
-/// ingestion resolves them. A `phase=True` demand is skipped: compilation
-/// drops its factor. The demand compiles; the caller warns.
+/// One line per explicitly linear R/T/A demand whose normalization
+/// tightens its tolerances past `TIGHT_NF` (mean magnitude below 0.05).
+/// Successful resolutions can warn. Compilation reports invalid resolutions.
+/// A `phase=True` demand is skipped because compilation drops its factor.
 pub fn norm_warnings(set: &TargetSet) -> Vec<String> {
     let mut out = Vec::new();
     for (i, t) in set.spectral.iter().enumerate() {
-        if t.phase {
+        if t.phase || t.normalization_mode != "linear" {
             continue;
         }
         let mode = ingest_mode(&t.spectral, &t.normalization_mode);
         out.extend(
             TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)
-                .warning(&format!("spectral[{i}]"), &t.spectral),
+                .ok()
+                .and_then(|res| res.warning(&format!("spectral[{i}]"), &t.spectral)),
         );
     }
     for (i, t) in set.angular.iter().enumerate() {
-        if t.phase {
+        if t.phase || t.normalization_mode != "linear" {
             continue;
         }
         let mode = ingest_mode(&t.spectral, &t.normalization_mode);
         out.extend(
             TargetWeaver::resolve_norm(&t.values, mode, &t.spectral)
-                .warning(&format!("angular[{i}]"), &t.spectral),
+                .ok()
+                .and_then(|res| res.warning(&format!("angular[{i}]"), &t.spectral)),
         );
     }
     out
@@ -1607,23 +1628,23 @@ mod tests {
         assert_eq!((t.transform, t.norm_factor), (SimTransform::Linear, 1.0));
         assert_eq!(&t.tolerances[..], &[0.005, 0.005]);
         let spec = compile_merit_spec(&set(low("auto"))).unwrap();
+        assert_eq!(spec.targets()[0].norm_factor, 1.0);
+        let spec = compile_merit_spec(&set(low("linear"))).unwrap();
         assert!((spec.targets()[0].norm_factor - 1.0 / 0.0045).abs() < 1e-9);
 
         assert!(norm_warnings(&set(low("absolute"))).is_empty());
-        for mode in ["auto", "linear"] {
-            let w = norm_warnings(&set(low(mode)));
-            assert_eq!(w.len(), 1, "{mode}");
-            assert!(
-                w[0].starts_with("spectral[0]: R ") && w[0].contains("222x"),
-                "{}",
-                w[0]
-            );
-        }
+        assert!(norm_warnings(&set(low("auto"))).is_empty());
+        let w = norm_warnings(&set(low("linear")));
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].starts_with("spectral[0]: R ") && w[0].contains("222x"),
+            "{w:?}"
+        );
         // Phase demands drop their factor at compile: nothing to warn about.
         assert!(
             norm_warnings(&set(SpectralTarget {
                 phase: true,
-                ..low("auto")
+                ..low("linear")
             }))
             .is_empty()
         );
@@ -1637,7 +1658,7 @@ mod tests {
             polarization: "s".to_string(),
             spectral: "T".to_string(),
             kind: "b".to_string(),
-            normalization_mode: "auto".to_string(),
+            normalization_mode: "linear".to_string(),
             band: None,
             phase: false,
             weight: 1.0,
@@ -1705,8 +1726,10 @@ mod tests {
                 .norm_factor
         };
         assert_eq!(nf("absolute"), 1.0);
-        assert!(
-            nf("log") > 1000.0,
+        assert_eq!(nf("auto"), 1.0 / 1.0005);
+        assert_eq!(
+            nf("log"),
+            nf("auto"),
             "log on a Stokes label still reads linear"
         );
     }
@@ -2022,6 +2045,7 @@ mod tests {
     #[test]
     fn stokes_labels_compile() {
         use crate::smatrix::synthesis::merit::{SimTransform, StokesQuantity};
+        use crate::spectralweave::targetweaver::is_stokes_label;
         let input = [0.3, -0.5, 0.6];
         let target = |label: &str, pol: &str, phase: bool, si: Option<[f64; 3]>| SpectralTarget {
             spectral: label.to_string(),
@@ -2051,6 +2075,7 @@ mod tests {
             ("S3T", "Tp", StokesQuantity::S3),
             ("DOPT", "Tp", StokesQuantity::Dop),
         ] {
+            assert_eq!(stokes(label).is_some(), is_stokes_label(label), "{label}");
             let spec = compile(target(label, "u", false, Some(input))).unwrap();
             let t = &spec.targets()[0];
             assert_eq!(
@@ -2075,6 +2100,9 @@ mod tests {
                 assert!(err.contains(want), "{label}/{pol}: {err}");
             }
         }
+        for label in ["R", "DiattR", "RetT", "S4R", "S1RB", "DOP"] {
+            assert_eq!(stokes(label).is_some(), is_stokes_label(label), "{label}");
+        }
         let err = compile(target("R", "s", false, Some(input))).unwrap_err();
         assert!(err.contains("takes no stokes_input"), "{err}");
     }
@@ -2094,7 +2122,14 @@ mod tests {
             }),
             quantity: "Lab".to_string(),
             reference: ReferenceJson::Valid(ColorReference::Triple([60.0, 10.0, -20.0])),
+            reference_illuminant: None,
             distance: "DeltaE2000".to_string(),
+            within: None,
+            tolerances: None,
+            tolerance: None,
+            k_l: 1.0,
+            k_c: 1.0,
+            k_h: 1.0,
             weight: 1.0,
             wavelength_range: None,
             yi_cx: None,
@@ -2118,6 +2153,57 @@ mod tests {
             tolerance_floor: 1e-12,
             weight_profiles: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn resolves_and_records_the_white_reference_at_compile() {
+        let mut set = color_set();
+        let t = &mut set.color[0];
+        t.quantity = "uv76".to_string();
+        t.distance = "DeltaUV".to_string();
+        t.reference = ReferenceJson::Other(serde_json::json!("white"));
+        t.illuminant = IllumJson::Name("D65".to_string());
+        t.observer = CmfJson::Name("1931_2deg".to_string());
+        t.wavelength_range = Some([500.0, 520.0]);
+        let spec = compile_merit_spec(&set).unwrap();
+        let d = &spec.color_demands()[0];
+        assert!(d.reference_is_white);
+        let ColorReference::Pair([u, v]) = d.reference else {
+            panic!("expected numeric chromaticity pair");
+        };
+        assert!((u - 0.1978).abs() < 1e-4);
+        assert!((v - 0.4683).abs() < 1e-4);
+        set.color[0].wavelength_range = None;
+        assert_eq!(
+            d.reference,
+            check_color_demand(&set.color[0]).unwrap().reference
+        );
+    }
+
+    #[test]
+    fn a_reference_illuminant_does_not_change_the_sample_white() {
+        let mut t = color_target();
+        t.quantity = "uv76".to_string();
+        t.distance = "DeltaUV".to_string();
+        t.reference = ReferenceJson::Other(serde_json::json!("white"));
+        let original = check_color_demand(&t).unwrap();
+        t.reference_illuminant = Some(IllumJson::Table(IllumTable {
+            wavelengths: vec![500.0, 600.0],
+            values: vec![1.0, 3.0],
+        }));
+        let d = check_color_demand(&t).unwrap();
+        assert_eq!(d.white, original.white);
+        assert_eq!(d.illuminant, original.illuminant);
+        assert_ne!(d.reference, original.reference);
+        let x = 0.10 + 3.0 * 0.11;
+        let y = 0.20 + 3.0 * 0.21;
+        let z = 0.05 + 3.0 * 0.055;
+        let denom = x + 15.0 * y + 3.0 * z;
+        let ColorReference::Pair([u, v]) = d.reference else {
+            panic!("expected numeric chromaticity pair");
+        };
+        assert!((u - 4.0 * x / denom).abs() < 1e-15);
+        assert!((v - 9.0 * y / denom).abs() < 1e-15);
     }
 
     #[test]
@@ -2158,7 +2244,7 @@ mod tests {
                 .contains("unknown illuminant")
         );
         assert!(
-            bad(&|t| t.observer = CmfJson::Name("1964_10deg".to_string()))
+            bad(&|t| t.observer = CmfJson::Name("unknown".to_string()))
                 .contains("unknown observer")
         );
         assert!(
@@ -2419,18 +2505,10 @@ mod tests {
         let d = &spec.color_demands()[0];
         // Own-white rule: demand white == direct integration of the
         // illuminant on its native grid (bitwise — same inputs, same order).
-        let dt = default_tables();
-        let ones = vec![1.0; dt.illum_wl.len()];
-        let white = xyz_of_spectrum(
-            &ones,
-            &dt.illum_wl,
-            &dt.cmf_xyz,
-            &dt.cmf_wl,
-            &dt.illum,
-            &dt.illum_wl,
-            None,
-        )
-        .unwrap();
+        let (illum_wl, illum) = cie::illuminant_d65();
+        let (cmf_wl, cmf) = cie::cmf_1931_2deg();
+        let ones = vec![1.0; illum_wl.len()];
+        let white = xyz_of_spectrum(&ones, illum_wl, cmf, cmf_wl, illum, illum_wl, None).unwrap();
         assert_eq!(d.white, white);
     }
 

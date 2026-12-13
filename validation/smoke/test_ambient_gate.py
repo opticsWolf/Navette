@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """R3.4 (0.6.27): the layer-0 gate, checked at every door that opens on it.
 
 0.6.26 taught ``ScatterMatrix`` to drop absorption in the incident medium and

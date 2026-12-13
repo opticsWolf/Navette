@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """CI sync guard: the `.pyi` stubs vs the PyO3 registration lists.
 
 Two passes, because they catch different rot:

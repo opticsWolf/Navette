@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """One AR coating, two surroundings, optimized jointly.
 
 A coating is designed for the surface it will be measured on, and then it

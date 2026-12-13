@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """The quick-start snippet shown on the site, kept runnable.
 
 The page quotes this file between the two markers; CI runs it, so the

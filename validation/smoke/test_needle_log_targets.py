@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Log-normalized targets in needle synthesis (W5).
 
 A Log demand folds the tangent of ``log10(s)·nf − target`` at the

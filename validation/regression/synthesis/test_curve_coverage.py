@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Every target type the compiler accepts is scored by synthesis (W2, W3).
 
 The synthesis evaluator used to fill only Rs, Rp, Ts, Tp and the complex

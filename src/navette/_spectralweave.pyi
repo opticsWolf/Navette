@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 # Type stubs for the compiled extension navette._spectralweave
 # (submodule of the aggregated navette._navette extension, built from
 # rust/navette-py over the navette Rust crate).
@@ -132,7 +132,15 @@ class OpticalWeaver:
     def __len__(self) -> int: ...
 
 class TargetWeaver:
-    """Target curves in merit space, distributed over the same frame store."""
+    """Target curves in merit space, distributed over the same frame store.
+
+    For either intake method, ``norm_mode="auto"`` tries log for strictly
+    positive curves with max/min ≥ 100. Its fallback is absolute for
+    R/T/A/RB/TB/AB and linear for other quantities. Absolute exports as
+    linear with a unit factor. Relative linear scaling uses the mean
+    absolute value and requires it to be at least 1e-12, including when
+    auto selects relative linear scaling. Use absolute below that floor.
+    """
 
     def __init__(self, cache_size: int = ..., tolerance_floor: float = ...) -> None: ...
     def add_spectral_target(

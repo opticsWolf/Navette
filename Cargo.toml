@@ -6,14 +6,18 @@ members = [
 ]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 # Measured, not guessed: 1.85 rejects the `let` chains in the engine crate
 # ("`let` expressions in this position are unstable"); 1.88 builds the whole
 # workspace. Stated here so the README's Rust badge is backed by the manifest
 # instead of being a number someone has to remember to update.
 rust-version = "1.88"
-license = "LGPL-3.0-or-later"
+license = "MPL-2.0"
+# The licence text lives once, at the repo root. `license-file` is what gets
+# it into the published .crate: cargo copies the file in and rewrites the
+# packaged manifest to `license-file = "LICENSE"` next to the SPDX `license`.
+license-file = "LICENSE"
 authors = ["opticsWolf"]
 repository = "https://github.com/opticsWolf/Navette"
 
@@ -26,7 +30,7 @@ num-complex = "0.4"
 rayon = "1"
 ndarray = "0.16"
 # Single Rust crate (pure engine + modules); bindings take it by path.
-navette = { version = "0.11.0", path = "rust/navette" }
+navette = { version = "0.12.0", path = "rust/navette" }
 
 [profile.release]
 opt-level = 3

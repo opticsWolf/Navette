@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """CI guard: `validation/review/` vs the table in its README.
 
 The battery runs every harness in that directory, but the README is the only

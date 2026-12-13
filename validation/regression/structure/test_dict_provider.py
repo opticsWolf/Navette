@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """DictMaterialProvider thinned onto the native DictProvider: twins."""
 import numpy as np
 import pytest

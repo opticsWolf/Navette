@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Intensity-ratio targets in synthesis (W8.3, W8.4): ``RatioR/T``, ``ExtR/T``,
 ``DiattR/T`` and the ellipsometric ``PsiR/T``.
 
@@ -26,11 +26,11 @@ _WL = np.linspace(480.0, 640.0, 9)
 _LABELS = ("RatioR", "RatioT", "ExtR", "ExtT", "DiattR", "DiattT", "PsiR", "PsiT")
 
 
-def _spec(label, wl, values, tol, angle_deg, phase=False, pol="u"):
+def _spec(label, wl, values, tol, angle_deg, phase=False, pol="u", mode="linear"):
     tc = TargetCollection()
     tc.add(SpectralTarget(wl, values, np.full(wl.size, tol), pol, label,
                           kind="e", phase=phase, angle_deg=angle_deg,
-                          normalization_mode="linear"))
+                          normalization_mode=mode))
     return build_merit_spec(tc)
 
 
@@ -90,7 +90,7 @@ def _stack(ds, wl):
 def test_a_ratio_takes_the_analytic_path_to_the_reference(label, start):
     # Targets read off a reference stack put a merit-zero optimum a few nm
     # from the start; both Jacobian modes must find it.
-    flat = _spec(label, _WL, np.zeros(_WL.size), 1.0, 45.0)
+    flat = _spec(label, _WL, np.zeros(_WL.size), 1.0, 45.0, mode="absolute")
     value = np.asarray(flat.residuals(_ctx(flat, _WL).simulate(_stack(_REFERENCE, _WL))))
     spec = _spec(label, _WL, value, 0.01, 45.0)
     for jacobian in ("analytic", "fd"):

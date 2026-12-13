@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Canonical vocabulary of the thin-film stack model.
 //!
 //! Discriminants mirror `navette.structure.types` exactly (pinned by test):

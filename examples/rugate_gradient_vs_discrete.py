@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """A rugate notch filter, built as gradient spans, against a stepped stack.
 
 A rugate is an index modulation rather than a stack of layers: the index

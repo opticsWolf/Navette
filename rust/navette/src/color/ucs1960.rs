@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/ucs1960.rs
 //! CIE 1960 UCS (linear UVW tristimulus) and chromaticity conversions.
 //!

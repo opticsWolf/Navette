@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/xyy.rs
 //! XYZ ↔ xyY conversions (CIE 1931 chromaticity + luminance).
 //!

@@ -5,6 +5,85 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.12.0] - absolute tolerances, the embedded CIE catalog, bit-exact speed-ups
+
+0.12.0 carries the plan in `docs/plans/release_0_12_plan.md`. Issue #5
+phase 2 is the breaking item: `auto` reads R/T/A/RB/TB/AB tolerances raw,
+relative linear refuses a near-zero curve, and its scale is the mean
+absolute value. Two additive changes sit around it — issue #4 takes the
+incidence cosine alongside the sine so grazing angles keep their
+precision, and color targets gain per-channel tolerances, `DeltaUV`,
+`DeltaAB`, ΔE2000 `kL`/`kC`/`kH`, `reference="white"`,
+`reference_illuminant` and a `within` radius. The CIE catalog now lives in
+the crate and is reachable by name from Rust and Python. Three bit-exact
+performance passes shorten simulate and thickness refinement, and the
+project moves to MPL-2.0.
+
+### Added
+
+- `Solver::new_with_cos` in Rust and the optional `cos_theta=` argument
+  on Python's `core_engine` and `needle_engine` accept an incidence cosine
+  alongside the sine to preserve precision near grazing incidence.
+- Color targets now support per-channel tolerances and ignored channels,
+  the CIE 1976 `uv76` quantity, `DeltaUV` and `DeltaAB`, scalar
+  tolerances for named distances, and the `kL`, `kC` and `kH`
+  factors for `DeltaE2000`.
+- Color targets accept `reference="white"` for neutral Lab/LCh and
+  chromaticity, an optional `reference_illuminant` for chromaticity,
+  and a `within` radius for named color distances.
+- The Rust crate embeds the CIE catalog by default. Rust can inspect it
+  through `navette::color::cie`, and Python can list its keys with
+  `navette.data.cie_names()`. Color targets accept names such as `"A"`
+  and `"FL2"` for either illuminant and `"1964_10deg"` for the observer.
+
+### Breaking
+
+- `navette.data.data_path` was removed. Use
+  `navette.data.load_cie_table(*parts)` to read the embedded CIE tables.
+- `normalization_mode="auto"` now uses raw tolerances for R/T/A/RB/TB/AB
+  unless the positive curve spans at least 100× and selects log. Set
+  `normalization_mode="linear"` to retain relative weighting.
+- Relative linear normalization refuses mean target magnitudes below
+  `1e-12`, including all-zero curves. This applies to explicit `linear`
+  and when `auto` selects relative linear for labels outside R/T/A/RB/TB/AB.
+  Use `normalization_mode="absolute"` for raw tolerances at those levels.
+- Relative linear normalization uses the mean absolute target value.
+  Opposite signs on Stokes and diattenuation curves no longer cancel
+  when computing the scale.
+
+### Performance
+
+- Synthesis simulation and thickness refinement are faster, with
+  bit-identical results. The changes include:
+  - shared wavelength indices and reciprocals;
+  - one s/p solve at normal incidence;
+  - reuse of reversed interfaces in alternating stacks;
+  - a per-refinement cache of indices, cosines and Fresnel amplitudes;
+  - compact intensity sweeps and reused scratch buffers;
+  - a parallel, column-major QR in Levenberg-Marquardt;
+  - parallel Jacobian assembly;
+  - parallel tasks sized by grid size and layer count.
+- Timings compare against `07ca063`, the commit before the speed-up
+  passes, on a typical design: 24 films, 301 wavelengths, 5 angles, s and
+  p targets, and dispersive materials.
+
+  | Operation | 1 thread | 16 threads | 32 threads |
+  |---|---|---|---|
+  | `simulate` | 51% faster | 42% faster | 31% faster |
+  | Analytic thickness refinement | 38% faster | 41% faster | 34% faster |
+  | Finite-difference refinement | 57% faster | 54% faster | 44% faster |
+
+  Graded layers gain less, and non-alternating stacks miss the
+  alternating-stack reuse. Measurements and remaining proposals are in
+  `docs/perf/`.
+- The refinement cache is used only when every LM parameter is a film
+  thickness. Debug builds re-check it after every step.
+
+### License
+
+- Navette is now licensed under the Mozilla Public License 2.0 (previously
+  LGPL-3.0-or-later). The bundled CIE data remain CC-BY-SA 4.0.
+
 ## [0.11.0] - native A4 material bounds, gradient interlayers, absolute tolerances, best-design retention
 
 0.11.0 was never published on its own, so this release carries everything

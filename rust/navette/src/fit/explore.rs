@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::explore — which strategy works best (plan §3.8.1, §3.8.2).
 //!
 //! - [`generate`] turns parameter sets into strategies ([`StrategyGen`]):

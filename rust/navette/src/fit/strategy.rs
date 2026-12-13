@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::strategy — staged fitting (plan §3.8).
 //!
 //! A [`Strategy`] is an ordered list of [`Stage`]s; each says what is

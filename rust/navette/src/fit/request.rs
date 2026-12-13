@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! The fit as data (`docs/plans/general_fit_plan.md` §3.10.1).
 //!
 //! A fit request is a program document (`config`) whose `fit` section says

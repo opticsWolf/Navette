@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/composites.rs
 //! Convenience composite functions and Gamut Mapping.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! core_engine.rs
 //!
 //! Unified, request-driven engine. One Rust entry point solves the optical
@@ -19,10 +19,11 @@ use num_complex::ComplexFloat;
 use std::f64::consts::PI;
 
 use crate::smatrix::coherent_block::{
-    solve_coherent_block_fields_dual, solve_coherent_block_fields_inner,
+    solve_coherent_block_fields_dual_with_cos, solve_coherent_block_fields_inner_with_cos,
 };
 use crate::smatrix::optics_core::{
     grad_nonuniform as gradient, redheffer_product_cross_inner, redheffer_product_real_inner,
+    reference_wavenumber_with_cos,
 };
 
 /// s-polarization branch selector.
@@ -386,6 +387,42 @@ pub fn solve_point(
     need_p: bool,
     need_cross: bool,
 ) -> OpticalState {
+    solve_point_with_cos(
+        idx_n,
+        lam,
+        sin_theta,
+        None,
+        n_stack,
+        inv_n_stack,
+        thick_slice,
+        inc_flags_slice,
+        rough_types_slice,
+        rough_vals_slice,
+        coherence_mode,
+        need_s,
+        need_p,
+        need_cross,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_point_with_cos(
+    idx_n: usize,
+    lam: f64,
+    sin_theta: f64,
+    cos_theta: Option<f64>,
+    n_stack: &[Complex64],
+    inv_n_stack: &[Complex64],
+    thick_slice: &[f64],
+    inc_flags_slice: &[i32],
+    rough_types_slice: &[i32],
+    rough_vals_slice: &[f64],
+    coherence_mode: i32,
+    need_s: bool,
+    need_p: bool,
+    need_cross: bool,
+) -> OpticalState {
     let c0 = Complex64::new(0.0, 0.0);
     let c1 = Complex64::new(1.0, 0.0);
     let nsinfi = n_stack[0] * Complex64::new(sin_theta, 0.0);
@@ -421,7 +458,7 @@ pub fn solve_point(
         };
 
         if need_s && need_p {
-            let (s_res, p_res) = solve_coherent_block_fields_dual(
+            let (s_res, p_res) = solve_coherent_block_fields_dual_with_cos(
                 current_idx,
                 next_incoh,
                 n_stack,
@@ -431,6 +468,7 @@ pub fn solve_point(
                 rough_types_slice,
                 lam,
                 nsinfi,
+                cos_theta,
             );
             let (s_rf, s_tb, s_tf, s_rb, s_rfi, s_tbi, s_tfi, s_rbi) = s_res;
             let (p_rf, p_tb, p_tf, p_rb, p_rfi, p_tbi, p_tfi, p_rbi) = p_res;
@@ -468,7 +506,7 @@ pub fn solve_point(
             }
         } else if need_s {
             let (s_rf, s_tb, s_tf, s_rb, s_rfi, s_tbi, s_tfi, s_rbi) =
-                solve_coherent_block_fields_inner(
+                solve_coherent_block_fields_inner_with_cos(
                     current_idx,
                     next_incoh,
                     n_stack,
@@ -478,6 +516,7 @@ pub fn solve_point(
                     rough_types_slice,
                     lam,
                     nsinfi,
+                    cos_theta,
                     POL_S,
                 );
             ig_s = redheffer_product_real_inner(
@@ -492,7 +531,7 @@ pub fn solve_point(
             }
         } else if need_p {
             let (p_rf, p_tb, p_tf, p_rb, p_rfi, p_tbi, p_tfi, p_rbi) =
-                solve_coherent_block_fields_inner(
+                solve_coherent_block_fields_inner_with_cos(
                     current_idx,
                     next_incoh,
                     n_stack,
@@ -502,6 +541,7 @@ pub fn solve_point(
                     rough_types_slice,
                     lam,
                     nsinfi,
+                    cos_theta,
                     POL_P,
                 );
             ig_p = redheffer_product_real_inner(
@@ -613,6 +653,40 @@ pub fn solve_point_intensity(
     need_s: bool,
     need_p: bool,
 ) -> OpticalState {
+    solve_point_intensity_with_cos(
+        idx_n,
+        lam,
+        sin_theta,
+        None,
+        n_stack,
+        inv_n_stack,
+        thick_slice,
+        inc_flags_slice,
+        rough_types_slice,
+        rough_vals_slice,
+        coherence_mode,
+        need_s,
+        need_p,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_point_intensity_with_cos(
+    idx_n: usize,
+    lam: f64,
+    sin_theta: f64,
+    cos_theta: Option<f64>,
+    n_stack: &[Complex64],
+    inv_n_stack: &[Complex64],
+    thick_slice: &[f64],
+    inc_flags_slice: &[i32],
+    rough_types_slice: &[i32],
+    rough_vals_slice: &[f64],
+    coherence_mode: i32,
+    need_s: bool,
+    need_p: bool,
+) -> OpticalState {
     let nsinfi = n_stack[0] * Complex64::new(sin_theta, 0.0);
     let single_block = coherence_mode == MODE_C;
 
@@ -632,7 +706,7 @@ pub fn solve_point_intensity(
         };
 
         if need_s && need_p {
-            let (s_res, p_res) = solve_coherent_block_fields_dual(
+            let (s_res, p_res) = solve_coherent_block_fields_dual_with_cos(
                 current_idx,
                 next_incoh,
                 n_stack,
@@ -642,6 +716,7 @@ pub fn solve_point_intensity(
                 rough_types_slice,
                 lam,
                 nsinfi,
+                cos_theta,
             );
             let (_, _, _, _, s_rfi, s_tbi, s_tfi, s_rbi) = s_res;
             let (_, _, _, _, p_rfi, p_tbi, p_tfi, p_rbi) = p_res;
@@ -652,34 +727,38 @@ pub fn solve_point_intensity(
                 ig_p.0, ig_p.1, ig_p.2, ig_p.3, p_rfi, p_tbi, p_tfi, p_rbi,
             );
         } else if need_s {
-            let (_, _, _, _, s_rfi, s_tbi, s_tfi, s_rbi) = solve_coherent_block_fields_inner(
-                current_idx,
-                next_incoh,
-                n_stack,
-                inv_n_stack,
-                thick_slice,
-                rough_vals_slice,
-                rough_types_slice,
-                lam,
-                nsinfi,
-                POL_S,
-            );
+            let (_, _, _, _, s_rfi, s_tbi, s_tfi, s_rbi) =
+                solve_coherent_block_fields_inner_with_cos(
+                    current_idx,
+                    next_incoh,
+                    n_stack,
+                    inv_n_stack,
+                    thick_slice,
+                    rough_vals_slice,
+                    rough_types_slice,
+                    lam,
+                    nsinfi,
+                    cos_theta,
+                    POL_S,
+                );
             ig_s = redheffer_product_real_inner(
                 ig_s.0, ig_s.1, ig_s.2, ig_s.3, s_rfi, s_tbi, s_tfi, s_rbi,
             );
         } else if need_p {
-            let (_, _, _, _, p_rfi, p_tbi, p_tfi, p_rbi) = solve_coherent_block_fields_inner(
-                current_idx,
-                next_incoh,
-                n_stack,
-                inv_n_stack,
-                thick_slice,
-                rough_vals_slice,
-                rough_types_slice,
-                lam,
-                nsinfi,
-                POL_P,
-            );
+            let (_, _, _, _, p_rfi, p_tbi, p_tfi, p_rbi) =
+                solve_coherent_block_fields_inner_with_cos(
+                    current_idx,
+                    next_incoh,
+                    n_stack,
+                    inv_n_stack,
+                    thick_slice,
+                    rough_vals_slice,
+                    rough_types_slice,
+                    lam,
+                    nsinfi,
+                    cos_theta,
+                    POL_P,
+                );
             ig_p = redheffer_product_real_inner(
                 ig_p.0, ig_p.1, ig_p.2, ig_p.3, p_rfi, p_tbi, p_tfi, p_rbi,
             );
@@ -857,18 +936,31 @@ pub fn differential_phase_rows(
     n_front_re: &[f64],
     num_wavs: usize,
 ) -> Vec<f64> {
+    differential_phase_rows_with_cos(
+        t_rows, wavls, sin_theta, None, total_d, n_front_re, num_wavs,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn differential_phase_rows_with_cos(
+    t_rows: &[Complex64],
+    wavls: &[f64],
+    sin_theta: &[f64],
+    cos_theta: Option<&[f64]>,
+    total_d: f64,
+    n_front_re: &[f64],
+    num_wavs: usize,
+) -> Vec<f64> {
     let mut out = Vec::with_capacity(t_rows.len());
     for (k, a) in t_rows.iter().enumerate() {
         let w = k % num_wavs;
-        let theta = crate::smatrix::angle::Radians::from_checked_sin(sin_theta[k / num_wavs]);
-        let mut p = a.arg()
-            - crate::smatrix::optics_core::reference_phase(
-                wavls[w],
-                n_front_re[w],
-                theta,
-                total_d,
-                1.0,
-            );
+        let angle = k / num_wavs;
+        let cos = cos_theta.map_or_else(
+            || crate::smatrix::angle::Radians::from_checked_sin(sin_theta[angle]).cos(),
+            |angles| angles[angle],
+        );
+        let mut p = a.arg() - reference_wavenumber_with_cos(wavls[w], n_front_re[w], cos) * total_d;
         p -= std::f64::consts::TAU * (p / std::f64::consts::TAU).round();
         out.push(p);
     }

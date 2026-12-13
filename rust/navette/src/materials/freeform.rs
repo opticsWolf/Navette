@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Free-form optical constants for materials no closed-form model fits
 //! (`docs/plans/general_fit_plan.md` §4.6).
 //!

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Benchmark: the design pipeline's inner eval, assemble -> simulate -> merit.
 
 The multi-environment phase (F2.2) turns one solve per eval into K, behind

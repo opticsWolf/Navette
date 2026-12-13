@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! needle_operator.rs
 //!
 //! Analytic needle-operator sensitivities (Tikhonravov's method) for
@@ -83,7 +83,7 @@ pub fn admittance(is_s: bool, n: Complex64, cos: Complex64) -> Complex64 {
     if is_s {
         n * cos
     } else {
-        let c = if cos.norm() < EPS_COS {
+        let c = if cos.re.abs() < EPS_COS && cos.im.abs() < EPS_COS && cos.norm() < EPS_COS {
             cplx(EPS_COS, 0.0)
         } else {
             cos
@@ -242,8 +242,29 @@ pub fn build_stack_fields_range(
     nsin_fi: Complex64,
     pol: i32,
 ) -> StackFields {
+    build_stack_fields_range_with_cos(
+        start_idx, end_idx, n_slice, d_slice, rv_slice, rt_slice, lam, nsin_fi, None, pol,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_stack_fields_range_with_cos(
+    start_idx: usize,
+    end_idx: usize,
+    n_slice: &[Complex64],
+    d_slice: &[f64],
+    rv_slice: &[f64],
+    rt_slice: &[i32],
+    lam: f64,
+    nsin_fi: Complex64,
+    cos_theta: Option<f64>,
+    pol: i32,
+) -> StackFields {
     assert!(start_idx < end_idx && end_idx < n_slice.len());
-    let common = fields_common(start_idx, end_idx, n_slice, d_slice, lam, nsin_fi);
+    let common = fields_common(
+        start_idx, end_idx, n_slice, d_slice, lam, nsin_fi, cos_theta,
+    );
     fields_sweep(
         start_idx,
         end_idx,
@@ -255,6 +276,292 @@ pub fn build_stack_fields_range(
         pol == 0,
         common,
     )
+}
+
+/// Borrowed view over a coherent block's precomputed forward/backward fields.
+pub(crate) struct FieldsView<'a> {
+    pub s_left: &'a [S4],
+    pub s_right: &'a [S4],
+    pub s_right_top: &'a [S4],
+    pub n: &'a [Complex64],
+    pub cos: &'a [Complex64],
+    pub beta_nm: &'a [Complex64],
+    pub phase: &'a [Option<Complex64>],
+    pub ds: &'a [f64],
+    pub start: usize,
+    pub end: usize,
+}
+
+impl StackFields {
+    #[inline]
+    pub(crate) fn as_view(&self) -> FieldsView<'_> {
+        FieldsView {
+            s_left: &self.s_left,
+            s_right: &self.s_right,
+            s_right_top: &self.s_right_top,
+            n: &self.n,
+            cos: &self.cos,
+            beta_nm: &self.beta_nm,
+            phase: &self.phase,
+            ds: &self.ds,
+            start: self.start,
+            end: self.end,
+        }
+    }
+}
+
+/// Reusable per-thread scratch buffers for dual-polarization field sweeps
+/// (e.g., inside `deposit_row`), eliminating ~18 heap allocations per point.
+#[derive(Default)]
+pub(crate) struct FieldsScratch {
+    cos: Vec<Complex64>,
+    beta_nm: Vec<Complex64>,
+    phase: Vec<Option<Complex64>>,
+    rough: Vec<Option<(Complex64, Complex64, Complex64)>>,
+    s_left: Vec<S4>,
+    s_right: Vec<S4>,
+    s_right_top: Vec<S4>,
+    ifm: Vec<S4>,
+}
+
+impl FieldsScratch {
+    /// Build `(s, p)` fields for `[start_idx, end_idx]` into reusable buffers
+    /// and invoke `f(pol, &view)` for `pol = 0` (s) then `pol = 1` (p).
+    /// Returns `true` if normal-incidence symmetry applied (in which case `f`
+    /// was called only once for `pol = 0` and the caller may mirror `s` to `p`).
+    /// Arithmetic is bit-identical to [`build_stack_fields_range_dual`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_dual_fields(
+        &mut self,
+        start_idx: usize,
+        end_idx: usize,
+        n_slice: &[Complex64],
+        d_slice: &[f64],
+        rv_slice: &[f64],
+        rt_slice: &[i32],
+        lam: f64,
+        nsin_fi: Complex64,
+        mut f: impl FnMut(i32, &FieldsView<'_>),
+    ) -> bool {
+        assert!(start_idx < end_idx && end_idx < n_slice.len());
+        let two_pi_lam = 2.0 * PI / lam;
+        let nl = n_slice.len();
+
+        let normal_sym = nsin_fi.re == 0.0
+            && nsin_fi.im == 0.0
+            && n_slice[start_idx..=end_idx].iter().all(|n| {
+                n.re.is_finite()
+                    && n.im.is_finite()
+                    && n.re > 0.0
+                    && n.im >= 0.0
+                    && !n.im.is_sign_negative()
+            });
+
+        self.cos.clear();
+        if normal_sym {
+            self.cos.resize(nl, cplx(1.0, 0.0));
+        } else {
+            for (i, &n) in n_slice.iter().enumerate() {
+                let c = if i >= 2
+                    && n.re.to_bits() == n_slice[i - 2].re.to_bits()
+                    && n.im.to_bits() == n_slice[i - 2].im.to_bits()
+                {
+                    self.cos[i - 2]
+                } else {
+                    cos_from_nsin(nsin_fi, n)
+                };
+                self.cos.push(c);
+            }
+        }
+
+        self.beta_nm.clear();
+        self.beta_nm
+            .extend(n_slice.iter().zip(self.cos.iter()).map(|(&n, &c)| {
+                let mut b = two_pi_lam * n * c;
+                if b.im < 0.0 {
+                    b = cplx(b.re, -b.im);
+                }
+                b
+            }));
+
+        self.phase.clear();
+        self.phase.resize(nl, None);
+        for i in start_idx + 1..end_idx {
+            if d_slice[i] > 1e-12 {
+                self.phase[i] = Some(cexp_fast(cplx(0.0, 1.0) * self.beta_nm[i] * d_slice[i]));
+            }
+        }
+
+        let has_rough = !normal_sym
+            && (start_idx..end_idx).any(|i| rt_slice[i + 1] != 0 && rv_slice[i + 1] > 0.0);
+        if has_rough {
+            self.rough.clear();
+            self.rough.resize(nl, None);
+            for i in start_idx..end_idx {
+                let sigma = rv_slice[i + 1];
+                let rtype = rt_slice[i + 1];
+                if rtype == 0 || sigma <= 0.0 {
+                    continue;
+                }
+                let kz1 = two_pi_lam * n_slice[i] * self.cos[i];
+                let kz2 = two_pi_lam * n_slice[i + 1] * self.cos[i + 1];
+                self.rough[i] = if rtype == 5 {
+                    let (f, ga) = nevot_croce_factors(kz1, kz2, sigma);
+                    Some((f, f, ga))
+                } else {
+                    let al = w_function_inner(2.0 * kz1 * sigma, rtype);
+                    let be = w_function_inner(2.0 * kz2 * sigma, rtype);
+                    let ga = w_function_inner((kz1 - kz2) * sigma, rtype);
+                    Some((al, be, ga))
+                };
+            }
+        }
+
+        let id = (
+            cplx(0.0, 0.0),
+            cplx(1.0, 0.0),
+            cplx(1.0, 0.0),
+            cplx(0.0, 0.0),
+        );
+
+        let pols: &[(i32, bool)] = if normal_sym {
+            &[(0i32, true)]
+        } else {
+            &[(0i32, true), (1i32, false)]
+        };
+
+        if self.s_left.len() < nl {
+            self.s_left.resize(nl, id);
+            self.s_right.resize(nl, id);
+            self.s_right_top.resize(nl, id);
+            self.ifm.resize(nl, id);
+        }
+
+        for &(pol, is_s) in pols {
+            self.s_left[start_idx] = id;
+            self.s_right[end_idx] = id;
+            self.s_right_top[start_idx] = id;
+            self.s_right_top[end_idx] = id;
+
+            // Carry `y_curr` across interfaces and reuse the 1-step reversed
+            // interface in alternating stacks (H/L/H/L), skipping p-pol n/cos
+            // and den.recip() bit-exactly.
+            let zero = cplx(0.0, 0.0);
+            let mut y_curr = if normal_sym {
+                n_slice[start_idx]
+            } else {
+                admittance(is_s, n_slice[start_idx], self.cos[start_idx])
+            };
+            let mut has_prev = false;
+            let mut n_prev = zero;
+            let mut y_prev = zero;
+            let (mut prev_r12, mut prev_t12, mut prev_t21) = (zero, zero, zero);
+            for i in start_idx..end_idx {
+                let n_next = n_slice[i + 1];
+                let (y_next, r12, t12, t21) = if has_prev
+                    && n_next.re.to_bits() == n_prev.re.to_bits()
+                    && n_next.im.to_bits() == n_prev.im.to_bits()
+                    && y_prev != y_curr
+                {
+                    (y_prev, -prev_r12, prev_t21, prev_t12)
+                } else {
+                    let y_next = if normal_sym {
+                        n_next
+                    } else {
+                        admittance(is_s, n_next, self.cos[i + 1])
+                    };
+                    let den = y_curr + y_next;
+                    let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
+                        cplx(LOG_MIN, LOG_MIN)
+                    } else {
+                        den
+                    };
+                    let inv_den = den_safe.recip();
+                    (
+                        y_next,
+                        (y_curr - y_next) * inv_den,
+                        y_curr * 2.0 * inv_den,
+                        y_next * 2.0 * inv_den,
+                    )
+                };
+                let r21 = -r12;
+
+                let (r12m, r21m, t12m, t21m) = if has_rough {
+                    match self.rough[i] {
+                        None => (r12, r21, t12, t21),
+                        Some((rg_r12, rg_r21, rg_t)) => {
+                            (r12 * rg_r12, r21 * rg_r21, t12 * rg_t, t21 * rg_t)
+                        }
+                    }
+                } else if normal_sym {
+                    let sigma = rv_slice[i + 1];
+                    let rtype = rt_slice[i + 1];
+                    if rtype == 0 || sigma <= 0.0 {
+                        (r12, r21, t12, t21)
+                    } else if rtype == 5 {
+                        let kz1 = two_pi_lam * n_slice[i] * self.cos[i];
+                        let kz2 = two_pi_lam * n_slice[i + 1] * self.cos[i + 1];
+                        let (f, ga) = nevot_croce_factors(kz1, kz2, sigma);
+                        (r12 * f, r21 * f, t12 * ga, t21 * ga)
+                    } else {
+                        let kz1 = two_pi_lam * n_slice[i] * self.cos[i];
+                        let kz2 = two_pi_lam * n_slice[i + 1] * self.cos[i + 1];
+                        let al = w_function_inner(2.0 * kz1 * sigma, rtype);
+                        let be = w_function_inner(2.0 * kz2 * sigma, rtype);
+                        let ga = w_function_inner((kz1 - kz2) * sigma, rtype);
+                        (r12 * al, r21 * be, t12 * ga, t21 * ga)
+                    }
+                } else {
+                    (r12, r21, t12, t21)
+                };
+                self.ifm[i] = (r12m, t21m, t12m, r21m);
+                n_prev = n_slice[i];
+                y_prev = y_curr;
+                prev_r12 = r12;
+                prev_t12 = t12;
+                prev_t21 = t21;
+                has_prev = true;
+                y_curr = y_next;
+            }
+
+            for i in start_idx..end_idx {
+                let mut sg = self.s_left[i];
+                if let Some(pp) = self.phase[i] {
+                    sg = star(sg, prop(pp));
+                }
+                sg = star(sg, self.ifm[i]);
+                self.s_left[i + 1] = sg;
+            }
+            for i in (start_idx..end_idx).rev() {
+                let mut sg = self.s_right[i + 1];
+                if i + 1 < end_idx {
+                    if let Some(pp) = self.phase[i + 1] {
+                        sg = star(prop(pp), sg);
+                        self.s_right_top[i + 1] = sg;
+                    } else {
+                        self.s_right_top[i + 1] = id;
+                    }
+                }
+                sg = star(self.ifm[i], sg);
+                self.s_right[i] = sg;
+            }
+
+            let view = FieldsView {
+                s_left: &self.s_left[..nl],
+                s_right: &self.s_right[..nl],
+                s_right_top: &self.s_right_top[..nl],
+                n: n_slice,
+                cos: &self.cos,
+                beta_nm: &self.beta_nm,
+                phase: &self.phase,
+                ds: d_slice,
+                start: start_idx,
+                end: end_idx,
+            };
+            f(pol, &view);
+        }
+        normal_sym
+    }
 }
 
 /// [`build_stack_fields_range`] for both polarizations, `(s, p)`. The
@@ -273,7 +580,7 @@ pub(crate) fn build_stack_fields_range_dual(
     nsin_fi: Complex64,
 ) -> (StackFields, StackFields) {
     assert!(start_idx < end_idx && end_idx < n_slice.len());
-    let common = fields_common(start_idx, end_idx, n_slice, d_slice, lam, nsin_fi);
+    let common = fields_common(start_idx, end_idx, n_slice, d_slice, lam, nsin_fi, None);
     let s = fields_sweep(
         start_idx,
         end_idx,
@@ -307,11 +614,15 @@ fn fields_common(
     d_slice: &[f64],
     lam: f64,
     nsin_fi: Complex64,
+    cos_theta: Option<f64>,
 ) -> FieldsCommon {
     let two_pi_lam = 2.0 * PI / lam;
     let nl = n_slice.len();
 
-    let cos: Vec<Complex64> = n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)).collect();
+    let mut cos: Vec<Complex64> = n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)).collect();
+    if let Some(cos_theta) = cos_theta {
+        cos[0] = cplx(cos_theta, 0.0);
+    }
 
     let beta_nm: Vec<Complex64> = n_slice
         .iter()
@@ -638,6 +949,15 @@ pub fn needle_slopes4_ddz(
 /// 3 (∂r_back) for back-incidence demands. The polarization is the one
 /// `fields` was built for.
 pub(crate) fn thickness_slopes_ddz(fields: &StackFields, j: usize, lam: f64) -> [Complex64; 2] {
+    thickness_slopes_ddz_view(&fields.as_view(), j, lam)
+}
+
+#[inline]
+pub(crate) fn thickness_slopes_ddz_view(
+    fields: &FieldsView<'_>,
+    j: usize,
+    lam: f64,
+) -> [Complex64; 2] {
     let [dr, _, dt, _] = thickness_slopes_inner::<false>(fields, j, lam);
     [dr, dt]
 }
@@ -646,6 +966,15 @@ pub(crate) fn thickness_slopes_ddz(fields: &StackFields, j: usize, lam: f64) -> 
 /// layer `j`, in the S-matrix order of [`needle_slopes4_ddz`]. Channels 0
 /// and 2 are bitwise those of [`thickness_slopes_ddz`].
 pub(crate) fn thickness_slopes4_ddz(fields: &StackFields, j: usize, lam: f64) -> [Complex64; 4] {
+    thickness_slopes_inner::<true>(&fields.as_view(), j, lam)
+}
+
+#[inline]
+pub(crate) fn thickness_slopes4_ddz_view(
+    fields: &FieldsView<'_>,
+    j: usize,
+    lam: f64,
+) -> [Complex64; 4] {
     thickness_slopes_inner::<true>(fields, j, lam)
 }
 
@@ -653,7 +982,7 @@ pub(crate) fn thickness_slopes4_ddz(fields: &StackFields, j: usize, lam: f64) ->
 /// compiles their products out.
 #[inline(always)]
 fn thickness_slopes_inner<const BACK: bool>(
-    fields: &StackFields,
+    fields: &FieldsView<'_>,
     j: usize,
     lam: f64,
 ) -> [Complex64; 4] {
@@ -1127,13 +1456,49 @@ pub fn p_multiblock_point(
     locs: &[Option<(usize, usize, f64)>],
     pol: i32,
 ) -> Vec<f64> {
+    p_multiblock_point_with_cos(
+        lam,
+        sin_theta,
+        None,
+        n_slice,
+        thicknesses,
+        incoherent_flags,
+        rough_vals,
+        rough_types,
+        needle_n,
+        quantity,
+        target,
+        weight,
+        locs,
+        pol,
+    )
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn p_multiblock_point_with_cos(
+    lam: f64,
+    sin_theta: f64,
+    cos_theta: Option<f64>,
+    n_slice: &[Complex64],
+    thicknesses: &[f64],
+    incoherent_flags: &[i32],
+    rough_vals: &[f64],
+    rough_types: &[i32],
+    needle_n: Complex64,
+    quantity: PmbQuantity,
+    target: f64,
+    weight: f64,
+    locs: &[Option<(usize, usize, f64)>],
+    pol: i32,
+) -> Vec<f64> {
     let nsin_fi = n_slice[0] * cplx(sin_theta, 0.0);
     let (blocks, spacers) = partition_blocks(incoherent_flags);
 
     let fields: Vec<StackFields> = blocks
         .iter()
         .map(|&(bs, be)| {
-            build_stack_fields_range(
+            build_stack_fields_range_with_cos(
                 bs,
                 be,
                 n_slice,
@@ -1142,6 +1507,7 @@ pub fn p_multiblock_point(
                 rough_types,
                 lam,
                 nsin_fi,
+                cos_theta,
                 pol,
             )
         })
@@ -1508,13 +1874,17 @@ pub fn block_intensities(fields: &StackFields, pol: i32) -> [f64; 4] {
 /// half-spaces (clamped exactly like func_3); boundary media are
 /// needle-invariant, so these are constants under δ.
 pub fn block_flux_factors(fields: &StackFields, pol: i32) -> [f64; 4] {
+    block_flux_factors_view(&fields.as_view(), pol)
+}
+
+pub(crate) fn block_flux_factors_view(fields: &FieldsView<'_>, pol: i32) -> [f64; 4] {
     const EPS_COS: f64 = 1e-12;
     let is_s = pol == 0;
     let adm = |n: Complex64, cos: Complex64| -> Complex64 {
         if is_s {
             n * cos
         } else {
-            let c = if cos.norm() < EPS_COS {
+            let c = if cos.re.abs() < EPS_COS && cos.im.abs() < EPS_COS && cos.norm() < EPS_COS {
                 cplx(EPS_COS, 0.0)
             } else {
                 cos

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Gradient mixture profiles (F1.1): spec types, the sublayer-resolution
 //! rule, validation, and the EMA application.
 //!

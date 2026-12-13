@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """pipeline_from_config: typed configs -> native (DesignStack, pool)."""
 import numpy as np
 import pytest

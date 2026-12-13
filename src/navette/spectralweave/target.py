@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """
 Navette: Weaving the mathematics of light in thin film systems
 Copyright (c) 2026 opticsWolf
@@ -9,6 +9,8 @@ Optimized Python Wrapper over `spectralweave` Rust extension for Targets.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
+from math import isfinite
+from numbers import Real
 from typing import Literal, Union
 
 import json as _json
@@ -125,17 +127,22 @@ class SpectralTarget:
     soft center box (reduced ``(d/band)^2`` inside, exceedance + 1 outside).
     ``band`` is a per-point half-width in raw units (scalar broadcasts);
     omit it and ``r`` falls back to ±``tolerances``, ``c`` to ``e``.
-    Tolerances are fractions of the curve level (linear/log), absolute
-    radians (phase), raw units (``"absolute"``) — see
-    ``docs/spectralweave-target-kinds.md``. In ``linear`` the level is ONE
-    mean for the whole curve, so a curve of R = 0.0045 reads
-    ``tolerances=0.005`` as ±2.25e-5 raw R, while an all-zero curve reads
-    it as ±0.005; and the fallback ``r`` box is ±``tolerances`` × that
-    mean, not ±``tolerances`` raw. ``normalization_mode="absolute"`` reads
-    tolerances and band both as raw units of the quantity (nf = 1), the
-    usual reading for R/T/A error bars. An R/T/A curve whose linear
-    normalization tightens its tolerances more than 20x (mean below 0.05)
-    raises a ``UserWarning`` pointing at ``"absolute"``.
+    ``normalization_mode="auto"`` selects log for a strictly positive
+    curve with max/min ≥ 100. Its fallback for R/T/A/RB/TB/AB is
+    ``"absolute"``, which reads tolerances and band in raw units
+    (exported as ``"linear"`` with nf = 1). The fallback for other
+    quantities is ``"linear"``.
+    Relative linear scaling uses one mean absolute value for the whole
+    curve. For R = 0.0045, explicit ``"linear"`` reads
+    ``tolerances=0.005`` as ±2.25e-5 raw R. The fallback ``r`` box
+    uses that same window. Relative linear scaling requires a mean
+    magnitude of at least 1e-12, including when ``"auto"`` selects it
+    for a quantity outside R/T/A/RB/TB/AB. Use ``"absolute"`` for
+    curves below the floor, including zero-valued Stokes targets.
+    Explicit ``"linear"`` issues a ``UserWarning`` for a bounded
+    intensity below 0.05. Log tolerances are relative to the mean absolute
+    log magnitude, and phase tolerances are in radians. See
+    ``docs/spectralweave-target-kinds.md``.
     ``weight`` multiplies the target's merit sum (default 1; relative
     importance across targets — the 200-pt vs 10-pt density question).
     ``weights`` (one per point) or ``weight_profile`` multiply ``weight``
@@ -305,8 +312,8 @@ class AngularTarget:
         _validate(_json.dumps({"spectral": [], "angular": [self._dump()]}))
 
 ColorQuantity = Literal["Lab", "XyY", "LCh", "Oklab", "Y", "DomWl", "sRGB", "Luv", "XYZ",
-                             "Din99", "White", "Yellow"]
-ColorDistance = Literal["DeltaE2000", "DeltaE76", "Channels"]
+                        "Din99", "White", "Yellow", "uv76"]
+ColorDistance = Literal["DeltaE2000", "DeltaE76", "Channels", "DeltaUV", "DeltaAB"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -314,24 +321,46 @@ class ColorTarget:
     """One colorimetric demand: front R/T intensity curve at fixed angle,
     integrated against an illuminant x observer pair.
 
-    Defaults are D65 + 1931 2 deg; every field is overridable. ``reference``
-    is a triple (e.g. Lab ``(62, 18, -34)``) — or a scalar for quantity
-    ``"Y"`` (P2); mismatched shapes are refused natively. ``illuminant`` /
-    ``observer`` are ``"D65"`` / ``"1931_2deg"`` or explicit table dicts
-    (``{"wavelengths", "values"}`` / ``{"wavelengths", "xyz"}``);
-    unknown names are refused natively (no registry to drift).
-    Lab white point is always the demand illuminant's own white.
-    Limits (all refused natively with named messages): front R/T curves
-    only (no back, no absorption/phase curves), kind ``"Exact"`` only,
-    ``"linear"`` only; quantities Lab|XyY|LCh|Oklab|Y|DomWl|sRGB|Luv|XYZ|
-    Din99|White|Yellow — DeltaE2000|DeltaE76 in Lab|LCh only (everything
-    else takes Channels; Y|Yellow are scalar Channels; DomWl|White are
-    [2]-pair Channels: (nm, purity) | (whiteness, tint)). ``reference``
-    is a triple, a scalar for ``"Y"``|``"Yellow"``, or a pair for
-    ``"DomWl"``|``"White"``. Channels tolerances are unit and fixed
-    (no per-channel tol in v1) — see
-    ``docs/spectralweave-target-kinds.md`` for the effective weighting
-    this implies per quantity (notably DomWl purity).
+    The default illuminant and observer are D65 and CIE 1931 2 degrees.
+    Named illuminants include ``A``, ``C``, ``D55``, ``D65``, ``D75``,
+    ``ID50``, ``ID65``, ``FL1``–``FL12``, ``FL3.1``–``FL3.15``,
+    ``HP1``–``HP5``, ``LED-B1``–``LED-B5``, ``LED-BH1``, ``LED-RGB1``,
+    ``LED-V1``, ``LED-V2``, and ``L41``. Names select the 1 nm grid
+    where available. Observer names are ``1931_2deg``, ``1964_10deg``,
+    ``2006_2deg``, and ``2006_10deg``.
+    Explicit tables use ``{"wavelengths", "values"}`` for the illuminant
+    and ``{"wavelengths", "xyz"}`` for the observer. Lab uses the demand
+    illuminant's white point. Color demands take front R/T intensity,
+    kind ``"Exact"``, and transform ``"linear"``.
+
+    ``reference`` is a scalar for ``Y`` and ``Yellow``, a pair for
+    ``DomWl`` (nm, purity), ``White`` (whiteness, tint) and ``uv76``
+    (CIE 1976 u′, v′), and a triple for the other quantities.
+    ``Channels`` accepts ``tolerances`` as one value broadcast to all
+    channels or one value per channel. Values must be finite and positive.
+    A ``None`` entry ignores that channel. At least one channel must
+    remain active, and omitted tolerances default to 1.
+
+    ``DeltaUV`` measures Euclidean distance in ``uv76`` and is
+    invariant to brightness scaling. ``DeltaAB`` compares Lab a*, b*
+    directly (including when the reference is LCh). Lab chroma can still
+    vary with lightness. ``DeltaE76`` and ``DeltaE2000`` also take Lab
+    or LCh. Each named distance accepts a positive finite scalar
+    ``tolerance`` (default 1). In ``DeltaE2000``, ``kL``, ``kC``
+    and ``kH`` independently scale the lightness, chroma and hue terms
+    (positive finite values, each defaulting to 1).
+    A named distance also accepts ``within``, a finite nonnegative radius
+    in the distance's units. The residual uses only the distance beyond
+    the radius, divided by ``tolerance``.
+
+    ``reference="white"`` uses the full-range illuminant white.
+    For Lab or LCh, it selects neutral chroma with ``DeltaAB`` or with
+    ``Channels`` and lightness ignored. LCh Channels also requires hue
+    ignored. In ``uv76`` the reference is the white's u′, v′ pair.
+    ``XyY`` supports it with Y ignored. For these chromaticity targets,
+    ``reference_illuminant`` optionally supplies the white source using
+    the same forms as ``illuminant``. The sample is still integrated
+    under ``illuminant``.
     Oklab references are D65-Oklab (non-D65 demands Bradford-adapt first;
     in-tree D65 white carries a pre-existing ~1e-4 b offset — systematic,
     far below demand relevance). LCh hue wraps before scaling; near-neutral
@@ -347,15 +376,14 @@ class ColorTarget:
     (Ru is the Rs/Rp mean); s/p demands ride their shared bucket, same
     convention as pointwise targets — see
     ``docs/plans/color_targets_optionB_plan.md`` D5.
-    All checks run natively, once, via validate_targets (single validator,
-    no duplication) — shaping here is normalization only.
+    The native validator checks metric compatibility and tolerance shapes.
     """
     curve:        str = "Ru"
     illuminant:   Union[str, dict] = "D65"
     observer:     Union[str, dict] = "1931_2deg"
-    quantity:     str = "Lab"
-    reference:    Union[tuple, list, float] = (62.0, 18.0, -34.0)
-    distance:     str = "DeltaE2000"
+    quantity:     ColorQuantity = "Lab"
+    reference:    Union[tuple, list, float, Literal["white"]] = (62.0, 18.0, -34.0)
+    distance:     ColorDistance = "DeltaE2000"
     weight:       float = 1.0
     kind:         str = "Exact"
     transform:    str = "linear"
@@ -368,10 +396,23 @@ class ColorTarget:
     #: the native layer converts.
     angle_deg:    Union[float, None] = field(default=None, kw_only=True)
     angle_rad:    Union[float, None] = field(default=None, kw_only=True)
+    tolerances: float | tuple[float | None, ...] | list[float | None] | np.ndarray | None = field(
+        default=None, kw_only=True)
+    tolerance: float | None = field(default=None, kw_only=True)
+    kL: float = field(default=1.0, kw_only=True)
+    kC: float = field(default=1.0, kw_only=True)
+    kH: float = field(default=1.0, kw_only=True)
+    reference_illuminant: str | dict | None = field(default=None, kw_only=True)
+    within: float | None = field(default=None, kw_only=True)
 
     def _dump(self) -> dict:
+        reference_source = {}
+        if self.reference_illuminant is not None:
+            reference_source["reference_illuminant"] = _dump_table(
+                self.reference_illuminant, "reference_illuminant")
         return {
             **_dump_environment(self.environment),
+            **reference_source,
             "curve": str(self.curve),
             **_dump_angle("angle", self.angle_deg, self.angle_rad, normal=True),
             "illuminant": _dump_table(self.illuminant, "illuminant"),
@@ -383,12 +424,46 @@ class ColorTarget:
             "kind": str(self.kind), "transform": str(self.transform),
             "wavelength_range": _dump_range(self.wavelength_range),
             "yi_cx": self.yi_cx, "yi_cz": self.yi_cz,
+            **_dump_color_metric(self.tolerances, self.tolerance, self.kL, self.kC, self.kH,
+                                 self.within),
         }
 
     def __post_init__(self) -> None:
         from navette._structure import validate_targets as _validate
         import json as _json
         _validate(_json.dumps({"spectral": [], "angular": [], "color": [self._dump()]}))
+
+
+def _dump_color_metric(tolerances, tolerance, kL, kC, kH, within):
+    """Keep JSON numeric and preserve null entries in a tolerance vector."""
+    def finite(value, name, bound="> 0"):
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise ValueError(f"color: {name} must be finite and {bound}.")
+        try:
+            value = float(value)
+        except OverflowError as exc:
+            raise ValueError(f"color: {name} must be finite and {bound}.") from exc
+        if not isfinite(value):
+            raise ValueError(f"color: {name} must be finite and {bound}.")
+        return value
+
+    out = {}
+    if tolerances is not None:
+        if isinstance(tolerances, np.ndarray):
+            tolerances = tolerances.tolist()
+        if isinstance(tolerances, (tuple, list)):
+            out["tolerances"] = [None if v is None else finite(v, "tolerances") for v in tolerances]
+        else:
+            out["tolerances"] = finite(tolerances, "tolerances")
+    if tolerance is not None:
+        out["tolerance"] = finite(tolerance, "tolerance")
+    if within is not None:
+        out["within"] = finite(within, "within", ">= 0")
+    for name, value in (("kL", kL), ("kC", kC), ("kH", kH)):
+        value = finite(value, name)
+        if value != 1.0:
+            out[name] = value
+    return out
 
 
 def _dump_angle(stem: str, deg, rad, normal: bool = False) -> dict:
@@ -451,9 +526,7 @@ def _dump_weights(weights, profile) -> dict:
 
 
 def _dump_table(spec: Union[str, dict], role: str):
-    """Name passthrough (native resolves ``D65``/``1931_2deg`` from the
-    embedded defaults) or explicit table dict with array normalization.
-    No rule checks here — the native validator owns them."""
+    """Pass names to the native catalog or normalize arrays in explicit tables."""
     if isinstance(spec, str):
         return spec
     if isinstance(spec, dict):
@@ -476,9 +549,8 @@ def _dump_range(wr: Union[tuple, list, None]):
     return wr
 
 
-def _dump_reference(ref: Union[tuple, list, float]):
-    """Triple -> [f, f, f], scalar -> float; anything else passes through
-    for the native validator to refuse with a named message."""
+def _dump_reference(ref: Union[tuple, list, float, Literal["white"]]):
+    """Normalize numeric references and pass named references through."""
     if isinstance(ref, bool):
         return ref
     if isinstance(ref, (int, float)):

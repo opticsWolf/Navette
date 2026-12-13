@@ -1,5 +1,14 @@
 # Navette — Rust core + thin Python wrapper: architecture
 
+> **Historical proposal, not the current architecture.** This page is the
+> Rust-port recommendation as it was written (see the naming note below).
+> The port shipped across 0.4.2–0.4.19: the engine is `rust/navette`, the
+> single PyO3 aggregator is `rust/navette-py` (imported as
+> `navette._navette`), and the Python package is `src/navette/`. Read this
+> page for the reasoning behind the split, not for today's paths or build
+> commands; the shipped layout and commands are in the README's
+> *Architecture* section.
+
 > **Naming.** The project is **Navette**; *Loom* was its internal name while
 > this page was written, and the page keeps it below. The mapping is
 > mechanical: `loom` → `navette` for the project, `loom-core`/`loom._core` →

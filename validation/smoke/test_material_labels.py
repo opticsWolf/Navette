@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """W7: a film's material is its label, not its index.
 
 Two deposited materials can share one fitted index and still differ (another

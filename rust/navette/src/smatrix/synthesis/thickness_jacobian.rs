@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Navette -- Rust Rewrite of Numba-optimized thin-film optical solver
 //!
 //! synthesis::thickness_jacobian — the analytic Jacobian of the thickness optimizer.
@@ -22,6 +22,8 @@
 //! **Determinism.** `J` is materialized m×n and every element accumulates
 //! over its own row's terms in a fixed order: no cross-point reduction, no
 //! parallel accumulation, nothing whose order depends on scheduling (§13).
+
+use rayon::prelude::*;
 
 use crate::smatrix::synthesis::merit::{CurveId, CurveTerm, MeritSensitivity, TermPart};
 
@@ -104,9 +106,11 @@ pub(crate) fn term_channel(term: &CurveTerm) -> Option<usize> {
 #[derive(Clone, Debug)]
 pub struct CurveDeposits {
     n_points: usize,
+    n_ch: usize,
     n_par: usize,
-    /// `data[channel][point · n_par + par]`, channels as [`term_channel`].
-    data: Vec<Vec<f64>>,
+    /// Flat row-major `[point * n_ch * n_par + channel * n_par + par]`,
+    /// channels as [`term_channel`].
+    flat: Vec<f64>,
 }
 
 impl CurveDeposits {
@@ -136,17 +140,33 @@ impl CurveDeposits {
                 "curve deposits: every point row must hold {n_ch}·n_par = {stride} entries"
             ));
         }
-        let mut data = vec![vec![0.0; n_points * n_par]; n_ch];
-        for (p, row) in rows.iter().enumerate() {
-            for (c, block) in data.iter_mut().enumerate() {
-                block[p * n_par..(p + 1) * n_par].copy_from_slice(&row[c * n_par..(c + 1) * n_par]);
-            }
+        let mut flat = Vec::with_capacity(n_points * stride);
+        for row in &rows {
+            flat.extend_from_slice(row);
         }
         Ok(CurveDeposits {
             n_points,
+            n_ch,
             n_par,
-            data,
+            flat,
         })
+    }
+
+    /// Take ownership of a flat row-major buffer `[point * n_ch * n_par + channel * n_par + par]`
+    /// without allocating or transposing.
+    pub(crate) fn from_flat_rows(
+        flat: Vec<f64>,
+        n_points: usize,
+        n_ch: usize,
+        n_par: usize,
+    ) -> Self {
+        debug_assert_eq!(flat.len(), n_points * n_ch * n_par);
+        CurveDeposits {
+            n_points,
+            n_ch,
+            n_par,
+            flat,
+        }
     }
 
     pub fn n_points(&self) -> usize {
@@ -160,14 +180,14 @@ impl CurveDeposits {
     /// 4 (intensities), or more with the phase amplitudes and the back
     /// channels after them.
     pub fn n_channels(&self) -> usize {
-        self.data.len()
+        self.n_ch
     }
 
     /// True when every term of `sens` has a deposit channel here (after
     /// the unpolarized split). A false answer is a decline, not an error:
     /// the caller differences that iteration.
     pub fn covers(&self, sens: &MeritSensitivity) -> bool {
-        let has = |t: &CurveTerm| term_channel(t).is_some_and(|c| c < self.data.len());
+        let has = |t: &CurveTerm| term_channel(t).is_some_and(|c| c < self.n_ch);
         sens.rows.iter().flatten().all(|t| {
             t.part == TermPart::TotalThickness
                 || match (t.part, t.curve.unpolarized_parts()) {
@@ -219,7 +239,7 @@ impl CurveDeposits {
     /// The deposit column a term reads, or the reason there is none.
     fn term_column(&self, term: &CurveTerm, row: usize, n_wav: usize) -> Result<&[f64], String> {
         let channel = term_channel(term)
-            .filter(|&c| c < self.data.len())
+            .filter(|&c| c < self.n_ch)
             .ok_or_else(|| {
                 format!(
                     "analytic jacobian: no deposits for {:?} of curve {:?} (row {row})",
@@ -239,13 +259,15 @@ impl CurveDeposits {
 
     /// ∂(curve value at `point`)/∂(thickness of parameter `par`).
     pub fn get(&self, channel: usize, point: usize, par: usize) -> f64 {
-        self.data[channel][point * self.n_par + par]
+        self.column(channel, point)[par]
     }
 
     /// One parameter's whole column for a channel — the slice the assembly
     /// walks per residual term.
+    #[inline]
     fn column(&self, channel: usize, point: usize) -> &[f64] {
-        &self.data[channel][point * self.n_par..(point + 1) * self.n_par]
+        let off = (point * self.n_ch + channel) * self.n_par;
+        &self.flat[off..off + self.n_par]
     }
 }
 
@@ -275,8 +297,10 @@ pub fn assemble_jacobian(
     let n = dep.n_par();
     jac.clear();
     jac.resize(m * n, 0.0);
-    for (i, row) in sens.rows.iter().enumerate() {
-        let out = &mut jac[i * n..(i + 1) * n];
+    if n == 0 || m == 0 {
+        return Ok(());
+    }
+    let fill_row = |(i, (row, out)): (usize, (&Vec<CurveTerm>, &mut [f64]))| -> Result<(), String> {
         for term in row {
             let d = term.d_residual;
             if term.part == TermPart::TotalThickness {
@@ -288,6 +312,20 @@ pub fn assemble_jacobian(
             }
             dep.add_term(out, term, i, n_wav)?;
         }
+        Ok(())
+    };
+    if m.saturating_mul(n) >= 16_384 && rayon::current_num_threads() > 1 {
+        sens.rows
+            .par_iter()
+            .zip(jac.par_chunks_exact_mut(n))
+            .enumerate()
+            .try_for_each(fill_row)?;
+    } else {
+        sens.rows
+            .iter()
+            .zip(jac.chunks_exact_mut(n))
+            .enumerate()
+            .try_for_each(fill_row)?;
     }
     Ok(())
 }
@@ -344,16 +382,32 @@ pub(crate) fn assemble_jacobian_mapped(
             run
         ));
     }
+    // Fast path: every parameter is a plain 1-to-1 Row parameter (no spans),
+    // so `assemble_jacobian` writes the exact same bits directly into `jac`
+    // without an intermediate per-row scratch buffer.
+    let all_rows = params.iter().all(|p| {
+        matches!(
+            p,
+            crate::smatrix::synthesis::thickness_refine::ThicknessParam::Row(_)
+        )
+    });
+    if all_rows {
+        return assemble_jacobian(sens, dep, n_wav, jac);
+    }
     jac.clear();
     jac.resize(m * n_out, 0.0);
+    if m == 0 || n_out == 0 {
+        return Ok(());
+    }
     // One residual row at a time: contract the deposits into per-ROW
     // columns (exactly `assemble_jacobian`'s inner loop, same additions in
     // the same order), then apply the parameter map.
-    let mut scratch = vec![0.0f64; n_flat];
-    for (i, row) in sens.rows.iter().enumerate() {
-        for v in scratch.iter_mut() {
-            *v = 0.0;
-        }
+    let fill_mapped = |scratch: &mut Vec<f64>,
+                       i: usize,
+                       row: &Vec<CurveTerm>,
+                       out: &mut [f64]|
+     -> Result<(), String> {
+        scratch.fill(0.0);
         for term in row {
             let d = term.d_residual;
             if term.part == TermPart::TotalThickness {
@@ -364,9 +418,8 @@ pub(crate) fn assemble_jacobian_mapped(
                 }
                 continue;
             }
-            dep.add_term(&mut scratch, term, i, n_wav)?;
+            dep.add_term(scratch, term, i, n_wav)?;
         }
-        let out = &mut jac[i * n_out..(i + 1) * n_out];
         for (p, par) in params.iter().enumerate() {
             match par {
                 crate::smatrix::synthesis::thickness_refine::ThicknessParam::Row(_) => {
@@ -384,6 +437,27 @@ pub(crate) fn assemble_jacobian_mapped(
                     out[p] = acc;
                 }
             }
+        }
+        Ok(())
+    };
+    if m.saturating_mul(n_out) >= 16_384 && rayon::current_num_threads() > 1 {
+        sens.rows
+            .par_iter()
+            .zip(jac.par_chunks_exact_mut(n_out))
+            .enumerate()
+            .try_for_each_init(
+                || vec![0.0f64; n_flat],
+                |scratch, (i, (row, out))| fill_mapped(scratch, i, row, out),
+            )?;
+    } else {
+        let mut scratch = vec![0.0f64; n_flat];
+        for (i, (row, out)) in sens
+            .rows
+            .iter()
+            .zip(jac.chunks_exact_mut(n_out))
+            .enumerate()
+        {
+            fill_mapped(&mut scratch, i, row, out)?;
         }
     }
     Ok(())

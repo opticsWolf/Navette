@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Smoke tests for the pure-Python surface (no Rust build required)."""
 
 from __future__ import annotations
@@ -53,10 +53,10 @@ def test_materials_evaluate_with_native() -> None:
 
 
 def test_data_bundled() -> None:
-  from navette.data import data_path
+  from navette.data import load_cie_table
 
-  cmf = data_path("CIE", "cmf", "CIE_xyz_1931_2deg.json")
-  assert cmf.is_file()
+  cmf = load_cie_table("cmf", "CIE_xyz_1931_2deg.json")
+  assert len(cmf["lambda"]) == 471
 
 
 def test_native_wrappers_import() -> None:

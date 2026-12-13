@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Phase-dispersion targets in synthesis (W8.5): ``GDR/T``, ``GDDR/T``,
 ``TODR/T``, ``FODR/T`` × s/p.
 
