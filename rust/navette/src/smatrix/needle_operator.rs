@@ -361,8 +361,17 @@ impl FieldsScratch {
         if normal_sym {
             self.cos.resize(nl, cplx(1.0, 0.0));
         } else {
-            self.cos
-                .extend(n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)));
+            for (i, &n) in n_slice.iter().enumerate() {
+                let c = if i >= 2
+                    && n.re.to_bits() == n_slice[i - 2].re.to_bits()
+                    && n.im.to_bits() == n_slice[i - 2].im.to_bits()
+                {
+                    self.cos[i - 2]
+                } else {
+                    cos_from_nsin(nsin_fi, n)
+                };
+                self.cos.push(c);
+            }
         }
 
         self.beta_nm.clear();
@@ -434,30 +443,48 @@ impl FieldsScratch {
             self.s_right_top[start_idx] = id;
             self.s_right_top[end_idx] = id;
 
-            // Carry `y_curr` across interfaces so each interior layer's
-            // admittance (notably p-pol `n / cos`) is computed once, not twice.
+            // Carry `y_curr` across interfaces and reuse the 1-step reversed
+            // interface in alternating stacks (H/L/H/L), skipping p-pol n/cos
+            // and den.recip() bit-exactly.
+            let zero = cplx(0.0, 0.0);
             let mut y_curr = if normal_sym {
                 n_slice[start_idx]
             } else {
                 admittance(is_s, n_slice[start_idx], self.cos[start_idx])
             };
+            let mut has_prev = false;
+            let mut n_prev = zero;
+            let mut y_prev = zero;
+            let (mut prev_r12, mut prev_t12, mut prev_t21) = (zero, zero, zero);
             for i in start_idx..end_idx {
-                let y_next = if normal_sym {
-                    n_slice[i + 1]
+                let n_next = n_slice[i + 1];
+                let (y_next, r12, t12, t21) = if has_prev
+                    && n_next.re.to_bits() == n_prev.re.to_bits()
+                    && n_next.im.to_bits() == n_prev.im.to_bits()
+                    && y_prev != y_curr
+                {
+                    (y_prev, -prev_r12, prev_t21, prev_t12)
                 } else {
-                    admittance(is_s, n_slice[i + 1], self.cos[i + 1])
+                    let y_next = if normal_sym {
+                        n_next
+                    } else {
+                        admittance(is_s, n_next, self.cos[i + 1])
+                    };
+                    let den = y_curr + y_next;
+                    let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
+                        cplx(LOG_MIN, LOG_MIN)
+                    } else {
+                        den
+                    };
+                    let inv_den = den_safe.recip();
+                    (
+                        y_next,
+                        (y_curr - y_next) * inv_den,
+                        y_curr * 2.0 * inv_den,
+                        y_next * 2.0 * inv_den,
+                    )
                 };
-                let den = y_curr + y_next;
-                let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
-                    cplx(LOG_MIN, LOG_MIN)
-                } else {
-                    den
-                };
-                let inv_den = den_safe.recip();
-                let r12 = (y_curr - y_next) * inv_den;
                 let r21 = -r12;
-                let t12 = y_curr * 2.0 * inv_den;
-                let t21 = y_next * 2.0 * inv_den;
 
                 let (r12m, r21m, t12m, t21m) = if has_rough {
                     match self.rough[i] {
@@ -488,6 +515,12 @@ impl FieldsScratch {
                     (r12, r21, t12, t21)
                 };
                 self.ifm[i] = (r12m, t21m, t12m, r21m);
+                n_prev = n_slice[i];
+                y_prev = y_curr;
+                prev_r12 = r12;
+                prev_t12 = t12;
+                prev_t21 = t21;
+                has_prev = true;
                 y_curr = y_next;
             }
 

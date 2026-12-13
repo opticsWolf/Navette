@@ -376,13 +376,14 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
     );
 
     let mut n_curr = n_slice[start_idx];
+    let mut inv_n_curr = inv_n_slice[start_idx];
     let front_cos = cos_theta.filter(|_| start_idx == 0);
     let mut cos_curr = if let Some(cos) = front_cos {
         Complex64::new(cos, 0.0)
     } else {
-        let r0 = nsin_fi * inv_n_slice[start_idx];
+        let r0 = nsin_fi * inv_n_curr;
         let v = Complex64::new(1.0, 0.0) - r0 * r0;
-        forward_branch(csqrt_fast(v), n_slice[start_idx])
+        forward_branch(csqrt_fast(v), n_curr)
     };
 
     #[inline(always)]
@@ -404,21 +405,84 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
     let ys_first = ys_curr;
     let yp_first = yp_curr;
 
+    // 1-step previous-layer cache: in alternating multilayer stacks (e.g.
+    // H/L/H/L), interface i+1 reverses interface i, so cos, admittances, and
+    // Fresnel amplitudes (with r12 negated and t12/t21 swapped) are bit-exact
+    // without recomputing csqrt_fast, n/cos, or den.recip().
+    let zero = Complex64::new(0.0, 0.0);
+    let mut has_prev = false;
+    let mut n_prev = zero;
+    let mut inv_n_prev = zero;
+    let mut cos_prev = zero;
+    let mut ys_prev = zero;
+    let mut yp_prev = zero;
+    let (mut prev_r12_s, mut prev_t12_s, mut prev_t21_s) = (zero, zero, zero);
+    let (mut prev_r12_p, mut prev_t12_p, mut prev_t21_p) = (zero, zero, zero);
+
     let mut idx = start_idx;
     while idx < end_idx {
         let i_next = idx + 1;
         let n_next = n_slice[i_next];
+        let inv_n_next = inv_n_slice[i_next];
         let sigma = rv_slice[i_next];
         let rtype = rt_slice[i_next];
 
-        let cos_next = {
-            let rr = nsin_fi * inv_n_slice[i_next];
-            let v = Complex64::new(1.0, 0.0) - rr * rr;
-            forward_branch(csqrt_fast(v), n_next)
-        };
+        let rev_hit = has_prev
+            && n_next.re.to_bits() == n_prev.re.to_bits()
+            && n_next.im.to_bits() == n_prev.im.to_bits()
+            && inv_n_next.re.to_bits() == inv_n_prev.re.to_bits()
+            && inv_n_next.im.to_bits() == inv_n_prev.im.to_bits()
+            && ys_prev != ys_curr
+            && yp_prev != yp_curr;
 
-        let ys_next = admittance(true, n_next, cos_next);
-        let yp_next = admittance(false, n_next, cos_next);
+        let (cos_next, ys_next, yp_next, r12_s0, t12_s0, t21_s0, r12_p0, t12_p0, t21_p0) =
+            if rev_hit {
+                (
+                    cos_prev,
+                    ys_prev,
+                    yp_prev,
+                    -prev_r12_s,
+                    prev_t21_s,
+                    prev_t12_s,
+                    -prev_r12_p,
+                    prev_t21_p,
+                    prev_t12_p,
+                )
+            } else {
+                let cos_next = {
+                    let rr = nsin_fi * inv_n_next;
+                    let v = Complex64::new(1.0, 0.0) - rr * rr;
+                    forward_branch(csqrt_fast(v), n_next)
+                };
+                let ys_next = admittance(true, n_next, cos_next);
+                let yp_next = admittance(false, n_next, cos_next);
+
+                let den_s = ys_curr + ys_next;
+                let den_s_safe = if den_s.norm_sqr() < LOG_MIN_SQ {
+                    Complex64::new(LOG_MIN, LOG_MIN)
+                } else {
+                    den_s
+                };
+                let inv_s = den_s_safe.recip();
+                let r12_s0 = (ys_curr - ys_next) * inv_s;
+                let t12_s0 = ys_curr * 2.0 * inv_s;
+                let t21_s0 = ys_next * 2.0 * inv_s;
+
+                let den_p = yp_curr + yp_next;
+                let den_p_safe = if den_p.norm_sqr() < LOG_MIN_SQ {
+                    Complex64::new(LOG_MIN, LOG_MIN)
+                } else {
+                    den_p
+                };
+                let inv_p = den_p_safe.recip();
+                let r12_p0 = (yp_curr - yp_next) * inv_p;
+                let t12_p0 = yp_curr * 2.0 * inv_p;
+                let t21_p0 = yp_next * 2.0 * inv_p;
+
+                (
+                    cos_next, ys_next, yp_next, r12_s0, t12_s0, t21_s0, r12_p0, t12_p0, t21_p0,
+                )
+            };
 
         // Shared roughness factors (polarization-independent).
         // `None` means smooth interface (rtype == 0): skip the 8 redundant
@@ -458,22 +522,15 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
 
         // --- s-polarization interface + propagation ---
         {
-            let den = ys_curr + ys_next;
-            let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
-                Complex64::new(LOG_MIN, LOG_MIN)
-            } else {
-                den
-            };
-            let inv = den_safe.recip();
-            let r12_0 = (ys_curr - ys_next) * inv;
-            let r21_0 = -r12_0;
-            let t12_0 = ys_curr * 2.0 * inv;
-            let t21_0 = ys_next * 2.0 * inv;
+            let r21_0 = -r12_s0;
             let (r12, r21, t12, t21) = match rough {
-                None => (r12_0, r21_0, t12_0, t21_0),
-                Some((rg_r12, rg_r21, rg_t)) => {
-                    (r12_0 * rg_r12, r21_0 * rg_r21, t12_0 * rg_t, t21_0 * rg_t)
-                }
+                None => (r12_s0, r21_0, t12_s0, t21_s0),
+                Some((rg_r12, rg_r21, rg_t)) => (
+                    r12_s0 * rg_r12,
+                    r21_0 * rg_r21,
+                    t12_s0 * rg_t,
+                    t21_s0 * rg_t,
+                ),
             };
             let (a, b, c, d) =
                 redheffer_product_complex_field_inner(s_rf, s_tb, s_tf, s_rb, r12, t21, t12, r21);
@@ -489,22 +546,15 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
         }
         // --- p-polarization interface + propagation ---
         {
-            let den = yp_curr + yp_next;
-            let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
-                Complex64::new(LOG_MIN, LOG_MIN)
-            } else {
-                den
-            };
-            let inv = den_safe.recip();
-            let r12_0 = (yp_curr - yp_next) * inv;
-            let r21_0 = -r12_0;
-            let t12_0 = yp_curr * 2.0 * inv;
-            let t21_0 = yp_next * 2.0 * inv;
+            let r21_0 = -r12_p0;
             let (r12, r21, t12, t21) = match rough {
-                None => (r12_0, r21_0, t12_0, t21_0),
-                Some((rg_r12, rg_r21, rg_t)) => {
-                    (r12_0 * rg_r12, r21_0 * rg_r21, t12_0 * rg_t, t21_0 * rg_t)
-                }
+                None => (r12_p0, r21_0, t12_p0, t21_p0),
+                Some((rg_r12, rg_r21, rg_t)) => (
+                    r12_p0 * rg_r12,
+                    r21_0 * rg_r21,
+                    t12_p0 * rg_t,
+                    t21_p0 * rg_t,
+                ),
             };
             let (a, b, c, d) =
                 redheffer_product_complex_field_inner(p_rf, p_tb, p_tf, p_rb, r12, t21, t12, r21);
@@ -519,7 +569,21 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
             }
         }
 
+        n_prev = n_curr;
+        inv_n_prev = inv_n_curr;
+        cos_prev = cos_curr;
+        ys_prev = ys_curr;
+        yp_prev = yp_curr;
+        prev_r12_s = r12_s0;
+        prev_t12_s = t12_s0;
+        prev_t21_s = t21_s0;
+        prev_r12_p = r12_p0;
+        prev_t12_p = t12_p0;
+        prev_t21_p = t21_p0;
+        has_prev = idx > start_idx || front_cos.is_none();
+
         n_curr = n_next;
+        inv_n_curr = inv_n_next;
         cos_curr = cos_next;
         ys_curr = ys_next;
         yp_curr = yp_next;
@@ -590,6 +654,10 @@ fn solve_coherent_block_normal_exact(
 
     let mut y_curr = n_slice[start_idx];
     let y_first = y_curr;
+    let zero = Complex64::new(0.0, 0.0);
+    let mut has_prev = false;
+    let mut y_prev = zero;
+    let (mut prev_r12, mut prev_t12, mut prev_t21) = (zero, zero, zero);
 
     let mut idx = start_idx;
     while idx < end_idx {
@@ -598,17 +666,27 @@ fn solve_coherent_block_normal_exact(
         let sigma = rv_slice[i_next];
         let rtype = rt_slice[i_next];
 
-        let den = y_curr + y_next;
-        let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
-            Complex64::new(LOG_MIN, LOG_MIN)
+        let (r12_0, t12_0, t21_0) = if has_prev
+            && y_next.re.to_bits() == y_prev.re.to_bits()
+            && y_next.im.to_bits() == y_prev.im.to_bits()
+            && y_prev != y_curr
+        {
+            (-prev_r12, prev_t21, prev_t12)
         } else {
-            den
+            let den = y_curr + y_next;
+            let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
+                Complex64::new(LOG_MIN, LOG_MIN)
+            } else {
+                den
+            };
+            let inv = den_safe.recip();
+            (
+                (y_curr - y_next) * inv,
+                y_curr * 2.0 * inv,
+                y_next * 2.0 * inv,
+            )
         };
-        let inv = den_safe.recip();
-        let r12_0 = (y_curr - y_next) * inv;
         let r21_0 = -r12_0;
-        let t12_0 = y_curr * 2.0 * inv;
-        let t21_0 = y_next * 2.0 * inv;
 
         let (r12, r21, t12, t21) = if rtype == 0 {
             (r12_0, r21_0, t12_0, t21_0)
@@ -647,6 +725,11 @@ fn solve_coherent_block_normal_exact(
             }
         }
 
+        y_prev = y_curr;
+        prev_r12 = r12_0;
+        prev_t12 = t12_0;
+        prev_t21 = t21_0;
+        has_prev = true;
         y_curr = y_next;
         idx += 1;
     }
