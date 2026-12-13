@@ -36,6 +36,13 @@ those records, not copied from the reports, so a reader can re-derive them
 | [`2026-12-pass3.md`](2026-12-pass3.md) | Pass 3: 17-case matrix, five commits, B1/B2 on the matrix |
 | [`2026-12-review-0.12.1-accuracy.md`](2026-12-review-0.12.1-accuracy.md) | 0.12.1 accuracy review: four AVX2 defects, ablations, mpmath matrix, `lm_check.py` |
 
+That table is only the 0.12 campaign's own reports. The design, review and
+planning documents that carry the *earlier* eras' measurements — the smatrix
+port, the 0.6.x remediations, the forward golden baseline, the Basin backends —
+and the rules this campaign ran on are tracked in the repository already, so
+they are cited rather than copied. §12 summarises what each contributes and
+records which snapshot every quote comes from.
+
 **Contents**
 
 1. [What this document is](#1-what-this-document-is)
@@ -49,6 +56,7 @@ those records, not copied from the reports, so a reader can re-derive them
 9. [Where sources disagree, or are missing](#9-where-sources-disagree-or-are-missing)
 10. [Open items](#10-open-items)
 11. [Source index](#11-source-index)
+12. [The design, review and planning record](#12-the-design-review-and-planning-record)
 - [Appendix A — re-deriving the tables](#appendix-a--re-deriving-the-tables)
 - [Appendix B — glossary](#appendix-b--glossary)
 
@@ -283,7 +291,7 @@ fingerprints for the whole campaign.
 
 ### 4.1 Pass 1 / item 5 (`db7c08a`) — 5 cumulative snapshots
 
-Source: `history-data/item5__trials.jsonl` (120 processes, 6 interleaved
+Source: `history-data/item5__item5_trials.jsonl` (120 processes, 6 interleaved
 rounds, rotating stage and thread order), reported in `2026-12-pass1-item5.md`
 and summarised in the release plan §5. `simulate` in µs, 2-iteration
 `refine_thicknesses` in µs.
@@ -584,7 +592,7 @@ Kept because later decisions lean on them, not because they are part of the
 Each subsection is: the question, the hypothesis, what was tried, what came
 out, the decision, and what came next (including the dead ends).
 
-### 5.1 Was 0.11 slower than 0.10? (rebench, 326 runs)
+### 5.1 The eval-slowdown investigation: was 0.11 slower than 0.10? (rebench, 326 runs)
 
 **Question.** `docs/plans/release_0_12_plan.md` §4 carried a line, added with
 the plan in `45c1a3e`, that `simulate` had regressed about 5 % from 0.10 to
@@ -643,6 +651,47 @@ parallel path.
 is explicitly recorded as a hypothesis, not proven. The forensics report
 ranked code layout first (LTO single-CGU re-alignment of rayon and mimalloc
 hot paths) and `.data` set-conflicts second.
+
+**The ranked hypotheses, and where each stands now.** The forensics report
+(`2026-12-forensics.md` §1.2) ranked three causes for the residual and named a
+cheap test for each. This is the only place in the 0.12 record where a
+performance question was answered with binary inspection rather than timing.
+
+| Rank | Hypothesis | Cheap test proposed | Status after the rebench data |
+|---|---|---|---|
+| 1 | Code-layout shift in the parallel runtime paths (rayon `WorkerThread`/`Sleep::tickle`/`crossbeam-deque` steal, mimalloc cross-thread free) under `lto = true, codegen-units = 1`; +69 KB of `.text` at `300c170` moves 64-byte fetch windows on a Zen 3 4K-entry op cache | rebuild `7abe705` and `300c170` with `-C llvm-args=-align-all-functions=5 -C llvm-args=-align-all-blocks=5` | **strongly supported**, though the documented run used a plain forced-alignment rebuild rather than that exact flag pair: the gap collapses to 0.0 % at N = 8 and 2.8 % → 1.0 % at N = 16 (`rebench__align_8.jsonl`, `rebench__align_16.jsonl`) |
+| 2 | `.data` shift (`0x11860` → `0x118E0`) changing L1D-set / 4 KB aliasing between mimalloc and rayon globals | add a 128-byte `#[used]` pad to `7abe705` and re-measure | **still open**. PDB inspection weakened it (`0x80` is line-aligned, so the 64-byte-relative offsets did not change) and it cannot explain `2d748b0` (+1.27 % with `.data` unchanged); the pad experiment was never run |
+| 3 | Whole-program LTO inlining drift in rayon's `bridge_producer_consumer` / `collect` glue | compare symbol sizes and instruction counts for the `simulate_inner` instantiation | **untested, and narrowed**: N = 1 parity (155.47 / 154.96 / 155.38 µs) rules out any change to the per-point body or `solver_arrays`; only multi-thread split/join glue could be affected |
+
+Ruled out on code evidence, not timing: struct growth or extra clones in
+`DesignStack` / `SpanRecipe` / `LayerSpec` / `SmatrixContext` / `SimCurves`
+(zero new fields; `material_bounds` landed in `937316e`, *before* the fastest
+ref), the ndarray bump, a serial prologue/epilogue regression, and a mimalloc
+version change.
+
+**Relation to the 0.12 performance passes.** This investigation is the
+prelude to them, and it set three things the later work inherited. First, it
+established the measurement discipline the passes then used: interleaved
+rounds, best-block means, `RAYON_NUM_THREADS` pinned for every claim about
+scaling, and the merit fingerprint checked on every run so a timing comparison
+could not silently become a different-problem comparison (§2.3). Second, it
+turned "~5 % regression" into "~2 % parallel-only, first visible at a commit
+with no `simulate` change", which is why the passes never tried to recover it
+by editing the solver and instead attacked the parallel granularity itself —
+the forensics report's own bottom line was that fixing per-point allocation
+churn and granularity would dwarf a 2 % layout sensitivity, and B1/P7 (reuse
+`s_left`, fewer per-point allocations) is that prediction being cashed in
+(§5.4, §5.5). Third, it is the origin of the "aligned builds" convention. Because a
+build-level knob moved a 2.8 % gap, pass 2 put forced code alignment into its
+methodology line — `-C llvm-args=-align-all-functions=6
+-C llvm-args=-align-all-nofallthru-blocks=5`, not the exact `=5` pair §1.2 of
+the forensics report had proposed — and every pass-2 stage is an aligned build
+(`base_al`, `c1_al` …), with *"eliminating the ~2–3 % code-layout artifact
+identified in `D:
+avette_rebench\REPORT.md`"* as the stated reason
+(`2026-12-pass2.md`). That is why §4.2 and the pass-2 report quote only
+aligned numbers and why the aligned/un-aligned distinction had to be recorded
+in §2.3 and §9.6 instead of being left implicit.
 
 **Dead ends and near-misses.**
 
@@ -1578,13 +1627,327 @@ Tags: `v0.10.0` = `4cfe3ff` (annotated tag `0f2dd13`), `v0.11.0` = `3b27941`
 
 | Origin | What it is | State |
 |---|---|---|
-| `D:\navette_perf_forensics\` | Pass-1/2/3 working roots: reports, JSONL results, harnesses, patches, built snapshots (`snaps/`, `target-*`), the PDB inspector, the `item5/tree` checkout (~1.9 GB total) | read-only, not modified; measurement files copied to `history-data/` |
-| `D:\navette_rebench\` | The 0.10→0.11 rebench: 8 built trees, ~326 JSONL records, the harness, source excerpts, build logs | read-only, not modified; logs and harness copied |
+| `D:\navette_perf_forensics\` | Pass-1/2/3 working roots: reports, JSONL results, harnesses, patches, built snapshots (`snaps/`, `target-*`), the PDB inspector, the `item5/tree` checkout (~1.9 GB total) | read-only, not modified; 11 `item5__*`, 19 `pass2__*`, 16 `pass3__*` and 1 forensics script copied to `history-data/`; the five `item5` build snapshots and `item5/tree` inspected and **not** copied (no result files in them; §12.1 covers the four `item5/tree` documents that differ) |
+| `D:\navette_rebench\` | The 0.10→0.11 rebench: 8 built trees, 326 process runs, the harness, source excerpts, build logs | read-only, not modified; `logs\` copied as 39 `rebench__*` files (20 JSONL, 9 TXT, and its 10 `build_*.log` stored as `rebench__buildlog_*.txt` because `.gitignore` ignores `*.log`; bytes unchanged), plus 13 harness/script files as `rebench-harness__*` |
 | `D:\User\Documents\Python\Navette` | The main checkout named in the forensics report and the item5 report | referenced, not read (its git state is the `dev_0_12` worktree) |
 
 Nothing under `D:` was written by this document. The only writes are
 `docs/perf/HISTORY.md`, `docs/perf/history-data/*`, and the commit that adds
 them.
+
+---
+
+## 12. The design, review and planning record
+
+Not every performance finding in this repository is a benchmark report.
+Eleven tracked files outside `docs/perf/` carry measurements, rejected
+experiments, or rules that decided what a performance pass was allowed to do,
+and for the eras before the 0.12 campaign they are the *only* evidence. They
+are cited here, not copied into `history-data/`: they are versioned files in
+the same repository, so their bytes are recoverable from git, and the analysis
+below names the snapshot it quotes whenever the text has moved.
+
+This section exists because the 0.12 campaign did not invent its method. The
+bit-exactness contract (§2.5), the golden baseline, the "performance change is
+its own commit, not part of a parity port" rule and the habit of checking a
+claim against an independent oracle all predate pass 1, and each of them is
+documented below with the failure that motivated it.
+
+### 12.1 Which version of each document is quoted
+
+The pass-1 working root holds `item5\tree`, a checkout of this repository
+without `.git`, taken during pass 1 and therefore **before** `docs/perf/`
+existed. Its `docs/` tree is byte-identical to the current worktree for every
+document cited in this section except four:
+
+| File | Difference from the current tree | Bearing on performance |
+|---|---|---|
+| `docs/plans/release_0_12_plan.md` | 81 changed lines. The snapshot has items 1–4 and the release ritual pending; the worktree adds items 5–7 (simulate/refinement throughput, public CIE tables, MPL-2.0), a new "§5 Simulate performance" section with the pass-1 table and the pass-2/3 summary, and rewrites the status line | **direct** — this is where the ~5 % claim and the pass-1 numbers live (§5.1, §4.1). Quotes of §5 below come from the worktree version |
+| `docs/plans/color_targets_optionB_plan.md` | 9 lines: `src/navette/data/CIE/…` → `rust/navette/data/CIE/…` path moves | none |
+| `docs/plans/color_targets_proposal.md` | 2 lines: the same path move | none |
+| `docs/spectralweave-target-kinds.md` | 13 lines: the same path move, plus the illuminant/observer list expanded from "defaults D65 + 1931 2°" to the named set (`A`, `C`, `D55`, `D65`, `D75`, ID/FL/HP/LED/L41; `1931_2deg`, `1964_10deg`, `2006_2deg`, `2006_10deg`) | indirect — it is the colour work that motivated the CIE embedding, which the 0.12 timeline records as a non-performance change (§3) |
+
+Everything else — including `docs/code_review.md`, `docs/remediation_plan.md`,
+`docs/forward-golden.md`, `docs/implementation_review_pd.md`,
+`docs/implementation_status.md`, `docs/basin-backends.md`,
+`docs/physics_review_coherence*.md`, `docs/plans/smatrix/REVIEW.md` and
+`docs/graded-media.md` — is identical in both, so a quote from either resolves
+to the same text. `docs/perf/` appears only in the worktree, which is the
+reason the pass-1 report could not cite it.
+
+The pass-1 report itself is not a separate source either: `item5\REPORT.md` in
+the working root is byte-identical to `docs/perf/2026-12-pass1-item5.md`
+(§9.7), so its numbers are cited from the repository copy, and the eleven files
+that surrounded it — the two campaigns, the previews, the timing tables, the
+battery log and the three harness scripts — are the `item5__*` rows in
+[`history-data/README.md`](history-data/README.md). The five stage snapshots
+and `item5\workspace` next to them hold no result files at all.
+
+### 12.2 `docs/plans/smatrix/REVIEW.md` — the smatrix era: 1.27× dual-pol, and two rejected builds
+
+The Python-to-Rust `smatrix` port is the first place in this repository where a
+speed claim was made against a reference implementation and defended with a
+parity bound. Its numbers: **1.26–1.29×** on the ellipsometry path,
+**1.28–1.30×** on unpolarized photometry, and **0.93–0.94×** on the
+single-polarization path (brought up from ~0.88× by the kernel rewrite alone),
+against Numba, with a parity residual of **~1e-13** and a worst observed
+`Delta_R ≈ 4.6e-13`. That residual is attributed to Numba's `fastmath`
+reorderings against Rust's strict IEEE arithmetic, not to an algorithmic
+difference — the same distinction the 0.12.1 review later had to make again
+(§8.1).
+
+Why the first Rust version was *slower* than the Python it replaced, and what
+fixed it, is the earliest instance of a pattern that recurs in §5: per-block
+NumPy allocation plus a Python-boundary crossing per block. The fixes were an
+inner/wrapper split, a dual-polarization solver, a monomorphized
+`solve_pol_specialized`, `csqrt_fast`/`cexp_fast` (a direct algebraic
+principal root instead of `atan2` + `sin`/`cos`; one `sin_cos` for the phase,
+~1 ULP difference), a per-wavelength reciprocal precompute (`1/n_l` reused
+across angles, turning a complex division into a multiply), rayon over points
+inside `py.detach(|| …)` collecting into a struct-of-arrays, and
+`codegen-units = 1` so LTO can inline the inner functions.
+
+Two build-level ideas were **tried and rejected**, and both matter later:
+
+* **FMA.** Contracting the complex products with `f64::mul_add` *regressed* the
+  single-pol path to **~0.71×** on a portable build: without a hardware-FMA
+  target feature, `mul_add` falls back to the correctly-rounded software
+  `fma()`. Numba's `fastmath` uses FMA *contraction* (hardware if present,
+  plain multiply-add otherwise) and never pays that cost, so it is not
+  portably matchable. This is the direct ancestor of B2's design: instead of
+  an unconditional `mul_add`, the 0.12.1 kernel compiles a FMA-enabled variant
+  under `#[target_feature]` and detects at runtime, and it carries explicit
+  numerical guards because the FMA path is *not* bit-identical (§4.4, §8.3).
+  Read together, the two documents say the same thing: the instruction is
+  fine, the unconditional build flag is not.
+* **`target-cpu=native`.** Tested and rejected — slower on the noisy VM and
+  it hurts binary portability. The 0.12 campaign kept the same posture: every
+  gain had to come from code, not from a build flag that cannot be shipped.
+
+One methodological caveat from the same report, worth recording because it
+explains a gap in the numbers: the development sandbox had **one CPU**, so the
+parallel claims in that era were measured on the shared VM, and the report says
+so rather than quoting a speed-up it could not separate from noise.
+
+### 12.3 `docs/remediation_plan.md` — R5.1–R5.3, and the rule that kept them separate
+
+Three performance items in the 0.6.x line were closed with measurements, and
+they are the clearest pre-0.12 precedent for how the later passes were run.
+
+| Item | Version | Measured | What the plan got wrong, and recorded |
+|---|---|---|---|
+| R5.1 `unweave_collection` batch path | 0.6.13 | **1.15–2.29×** where the cost is per-fragment; the rest is DRAM bandwidth | the reference wins by aliasing the caller's buffer — a structural advantage, not a kernel one |
+| R5.2 parallelize the serial derive loop | 0.6.15 | **1.42×** at 20 k and **1.73×** at 60 k on a twelve-channel request; **~1.03×** on a four-channel one | the ratio is a property of the request shape, and the plan's "only if the scaling bench shows the serial loop dominates" gate was met by R5.3's bench, not by argument |
+| R5.3 `core_engine` emit path | 0.6.14 | **1.4–3.0×** across the grid; now ~0.8–1.2× numba at 20 k–60 k, still ~0.3–0.5× at 500 | *it was not the emit path*: the cost was `Solver::new` |
+
+R5.3 is the one to read before trusting a profile-free hypothesis. The named
+target was the emit path; the measurement showed **40 000 heap allocations per
+call** — `n_cache` and `inv_n_cache` were `Vec<Vec<Complex64>>`, one inner
+`Vec` per wavelength twice, and building them was **1.77–2.24 ms of the
+2.2–2.5 ms constructor**. They became two flat wav-major `Vec<Complex64>`s of
+stride `n_layers` with `layer_n(w)`/`layer_inv_n(w)` accessors, plus
+`Solver::from_wav_major_flat` so the caller's layout is used directly instead
+of being built and immediately re-transposed, a `OnceLock` for the eager
+`flat_cache` that only `needle_gradient` reads, and `solution_to_dict` taking
+the `Solution` by value to remove one copy (0.01–0.25 ms — the item's entire
+named target). Bit-identity held; the fingerprint did not move.
+
+Three further records in that item are dead ends the 0.12 passes would
+otherwise have re-explored:
+
+* **The 0.5–0.65× ratio was an artefact of numba's spinning thread pool.** The
+  same Rust call at 20 000 points takes **1.52 ms alone, 2.00 ms immediately
+  after a block of numba calls, 1.58 ms after a one-second pause**. Both parity
+  scripts now pause between engines. `NUMBA_THREADING_LAYER=workqueue` removes
+  the effect but makes numba itself ~70 % slower (1.004 → 1.721 ms), so it is
+  not a fair comparison either. This is the same failure mode as §9.1 and §9.6
+  — a ratio measured through someone else's runtime — found three releases
+  earlier.
+* **The fix sketch was refused on risk grounds.** Emitting into destination
+  buffers inside the parallel map would remove ~0.02 ms of packing at the cost
+  of a channel-dependent write pattern; the profile said the target was ~0.5 %
+  of the call, so the `Vec<OpticalState>` stayed. A speed-up that trades a
+  determinism invariant for 0.5 % is declined here in writing, which is the
+  posture the 0.12 passes followed when they kept the kernel at AVX2+FMA and
+  left AVX-512 and NEON out (§10 item 9).
+* **A serial small-grid threshold was tried and made things worse.**
+  `SOLVE_PAR_THRESHOLD = 2048` made 2 000 points **5× slower** (0.35 → 1.75 ms)
+  and 500 points 1.9× slower (0.192 → 0.358 ms), because serial costs ~875
+  ns/point against ~80 ns/point effective under rayon. Not taken. The 0.12
+  campaign hit the identical wall from the other side: pass 1's
+  fixed-minimum-split dead end and `WORK_PER_TASK`/`SERIAL_WORK` tuning exist
+  because the pool wins even where its start-up looks dominant (§5.3, §5.4).
+
+The governance line that shaped the whole sequence is in the same document:
+**"Mixing a performance change into a parity port would violate §0.1 rule 3, so
+it is its own item."** Performance work was separate from correctness work
+before the 0.12 plan existed, and the 0.12.1 release kept the same split: the
+four AVX2 defects were fixed and reviewed under the accuracy contract (§8),
+not folded into a speed commit.
+
+### 12.4 `docs/code_review.md` — the complexity map, and the bug that had to be fixed first
+
+The review that produced the remediation plan also produced the hotspot list
+the later passes worked from: `needle_gradient` at **cyclomatic complexity 96
+with 31 parameters**, the Levenberg–Marquardt driver at **34**, and their
+neighbours. *(Inference, not a recorded claim)* the 0.12 passes land where that
+list points — the LM solver-base share in `c5`, the needle path in B1/P7 —
+which is consistent with the list having been read as a map rather than a
+critique.
+
+Its §3.2 is the reason this belongs in a performance history at all: a
+**confirmed Névot-Croce (rtype 5) transmission bug**, where the same factor was
+applied to `t` as to `r`, so `R + T = 0.9247` instead of 1 at σ = 10 nm on a
+near-matched interface. It was fixed in `52e9b2d` (R1.1) and completed in
+`343c7bc`; the current code computes `nevot_croce_factors` with separate
+factors for the two directions. The relevance is sequencing: roughness factors
+are evaluated per interface, so a graded span multiplies the interface count,
+and any speed-up of the interface loop would have preserved a defect whose
+symptom (energy not conserved) only appears on rough interfaces. Fixing the
+physics first is what made the later interface-count arithmetic (§12.10)
+meaningful.
+
+### 12.5 `docs/forward-golden.md` — the baseline a speed-up must not move
+
+34 cases across UV, VIS and NIR grids, with tolerances of 1e-12 on
+intensities, 1e-9 on phases and 1e-8 relative on GD/GDD/TOD/FOD, and a
+**bit-for-bit** baseline for the engine itself. The document states the rule
+the whole 0.12 campaign ran on: **"A performance change must pass against the
+baseline unchanged."** It also states the baseline's philosophy, which is
+uncomfortable and deliberate:
+
+> The baseline pins today's numbers, defects included: its job is to catch
+> drift. Each defect is a strict xfail in `test_forward_physics.py`, so a fix
+> flips it. Drop the mark and regenerate in the same change.
+
+Three of those pinned defects were found while building it, and all three are
+the kind a speed-up can silently lock in: multi-angle synthesis scored keys
+against the last angle's curves (sin θ axis vs degrees — fixed by making both
+`Radians`), synthesis `T` into an absorbing substrate took the backward channel
+and divided by a near-zero `Re(y_exit)` (fixed to the forward
+`|t_fwd|²·Re(y_exit)/Re(y_0)`), and transmitted Stokes `S2_T`/`S3_T` lacked the
+exit-medium factor, so `DOP_T` of a coherent stack fell below 1 whenever the
+exit index differed from the ambient (0.658 for a film on glass). The second
+fix moved every `sim_T*` by up to 1.1e-14 on transparent substrates and the
+baseline was regenerated — which is exactly the "regenerate in the same
+change" clause in use, and the reason §2.5 distinguishes a *bit-exact* pass
+from a *defect-fixing* one.
+
+### 12.6 `docs/implementation_review_pd.md` — the oracle precedent
+
+Two sections of this review are the methodological ancestor of §8. Its §1.3
+proves bit-exactness **by an alternative route**: evaluating a length-1 row and
+a full-length row through different code paths and showing them bitwise
+identical across four grids. Its §1.6 checks the phase against an independent
+oracle — max error **1.8e-15** over all angles, **8.9e-16** at a single angle —
+and shows what the frozen index would have given instead: **off by 0.226 rad**.
+That gap between the two candidate references (a few ULP vs a quarter radian)
+is the argument the 0.12.1 review reused when it had to decide whether an
+AVX2 result was "different" or "wrong" (§8.1, §8.2): the reference has to be
+independent, or the comparison cannot tell a reassociation from a defect.
+
+### 12.7 `docs/implementation_status.md` — a green battery is not a portable change
+
+The status snapshot records `pytest validation -q` at **763 passed, 1 skipped**
+(the skip needs the `opt-minpack-lm` feature) locally, against a **red CI**:
+the needle pin recorded `cf753a91…` and the CI machine got `5c309813…`. That
+is the same lesson §5.8 records for `lm_check.py` and §9.4 for the oblique
+pins, three releases earlier: a fingerprint that matches on one machine is not
+a claim about the arithmetic, and a performance change that shifts the last
+bits must be verified on more than the machine that produced it.
+
+### 12.8 `docs/basin-backends.md` — what the solver choice costs
+
+Basin 1.15.0, Rust 1.97.0, one thread, 21 timed runs per row on a shared cloud
+VM ("compare backends within a row, not against other machines"). Median wall
+time in ms / residual calls, analytic Jacobian:
+
+| Case | Built-in TRF | Basin full TRF | Basin QR LM |
+|---|---:|---:|---:|
+| Two films, near optimum | 2.02 [2.00–2.04] / 25 | 2.67 [2.57–2.75] / 28 | 3.79 [3.38–3.99] / 38 |
+| Three films, near optimum | 2.92 [2.85–3.02] / 32 | 3.06 [3.02–3.13] / 33 | 1.72 [1.64–1.80] / 18 |
+| Upper thickness bound | 0.516 [0.509–0.559] / 7 | 0.581 [0.563–0.602] / 7 | 0.239 [0.231–0.256] / 3 |
+| One-film interior control | 1.54 [1.42–1.68] / 21 | 1.23 [1.17–1.27] / 21 | 0.997 [0.953–1.02] / 17 |
+
+Two behavioural findings sit beside the table: from a distant 10 nm start on the
+one-film interior problem, **Basin QR LM saturates at the 1000 nm bound** with
+cost 249.17 — moving inward lowers the cost, so it is not a constrained
+optimum, and the run is reported as `StuckAtBound` at the price of one extra
+residual evaluation; and a Basin 1.15 `NumericalNoProgress` surfaces as
+`Stalled`. For a performance history the reading is narrow but firm: backend
+choice moves end-to-end optimization by tens of percent while doing the same
+work, so a solver speed-up has to be quoted **within** a backend. That is why
+the 0.12 numbers separate `simulate` from 2-iteration refinement, and never
+quote an end-to-end gain against a different optimizer.
+
+### 12.9 `docs/plans/spectralweave-optimization-notes.md` — a plan with no measurements
+
+A consolidated implementation plan for the spectral data path: `xxh3`-keyed
+wavelength signatures, a string intern table behind `LazyLock` + `DashMap`,
+`Arc<[f64]>` frame buffers and `Arc<SpectralDataFrame>` handles for true
+zero-copy, an `RwLock` frame/key-map cache, partial target matching, and the
+`mimalloc` global allocator. It is mostly Rust code blocks with **no timings,
+no profile and no benchmark** anywhere in the file, so nothing in it can be
+counted as a result. It stays in the idea ledger (§6) as an idea; the 0.12
+record cites none of its items. The reason to list it here is that it is the
+one place where "we could make this faster" was written down at length without
+a number, and the ledger marks it accordingly — the discipline the rest of this
+history depends on.
+
+### 12.10 `docs/graded-media.md` — where a speed-up would change the model
+
+Two rules in this document bound any optimisation of the interface loop.
+
+**Névot-Croce belongs on the spans you meant, not on the expansion.** rtype 5
+applies a factor at *every* boundary it is set on, and a graded span's sublayer
+boundaries are boundaries: switching rtype 5 on across a 504-span rugate means
+**1511 interface factors**, not the handful the author had in mind. That is not
+merely expensive, it is outside the model — Névot-Croce is a small-perturbation
+result valid for σ ≪ λ **and** σ ≪ the layer thickness, and a sublayer is thin
+by construction, so the second condition fails first (a 37 nm span at 3
+sublayers gives 12 nm rows; σ = 3 nm is already a quarter of a row).
+
+**The thin-gradient floor.** Sublayer thickness is the span thickness divided
+by the sublayer count, so at default settings a **3 nm gradient is three 1 nm
+rows**, below the usual `clamp_min_nm` of 2 nm. Those rows are **not deleted**:
+the thin-layer sweep filters on `optimize`, and a sublayer is not an
+independent parameter — the span is.
+
+Both rules exist because the cheap version of each change is wrong in a way
+that would look like a speed-up. Dropping sub-`clamp_min_nm` rows, or
+collapsing the per-boundary factor to one factor per span, would reduce work
+and change the answer; the documents forbid it in advance, which is why no 0.12
+pass proposed collapsing factors or dropping rows, and why the accuracy
+review's standard was an ablation against an oracle rather than a comparison
+against the previous build (§8.2).
+
+### 12.11 The physics reviews — accuracy context, no timings
+
+`docs/physics_review_coherence.md` and its `_r2` draft verify seven coherence
+and incoherence findings line by line (C1 the synthesis pipeline ignoring
+`coherent: false`, C2 Mode A's Stokes vector, C3 missing thickness sanity, C4
+gain media mangled per path, C5 half-space flags ignored, C6 the front-block
+caveat on the wrong docstrings, C7 no independent incoherent validation), all
+**CONFIRMED**, each with the code path named. They contain no performance
+measurement at all, and are cited here only because C7 — the absence of an
+independent incoherent oracle — is the gap that the forward-golden suite
+(§12.5) and the 0.12.1 ablation matrix (§8.1) were built to close.
+
+### 12.12 What the earlier record adds to the 0.12 story
+
+* **Three dead ends recur, and are recognisable.** A serial threshold for small
+  grids (R5.3, 5× slower), a fixed split that ignores the pool (pass 1), and an
+  unconditional `f64::mul_add` on a target without hardware FMA (smatrix era,
+  0.71×). Each was measured, rejected, and written down; none had to be
+  rediscovered in 0.12 because the record said so.
+* **The posture predates the campaign.** Bit-exactness as the default, a
+  golden baseline that pins known defects, performance work kept out of parity
+  ports, and a reference that must be independent — four rules that the 0.12
+  and 0.12.1 work followed without re-deriving them.
+* **The method predates it too.** The rebench investigation (§5.1) contributed
+  interleaving, pinned thread counts and fingerprint checks; the smatrix and
+  R5.x items contributed the same-build, same-input comparison and the
+  pause-between-engines correction that §5.8 later needed again.
 
 ---
 
@@ -1610,7 +1973,7 @@ m = medians("docs/perf/history-data/pass3__matrix_final_4way.jsonl", "sim_us")
 print(m[("p3_c5", "base", "1")], m[("07ca063", "base", "1")])
 ```
 
-* Pass 1: `item5__trials.jsonl`, metrics `simulate_us`, `refine_us`.
+* Pass 1: `item5__item5_trials.jsonl`, metrics `simulate_us`, `refine_us`.
 * Pass 2: `pass2__final_aligned.jsonl`, same metrics; B1/B2 in
   `pass2__b1_al.jsonl`, `pass2__b2_al.jsonl`.
 * Pass 3: `pass3__matrix_*.jsonl` and `pass3__p3_c*.jsonl`, metrics `sim_us`,

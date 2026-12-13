@@ -35,7 +35,7 @@ not measurements; their origins are named in `../HISTORY.md` §11.
 * matrix files carry `sim_us`, `sim_merit_us`, `an_ms`, `fd_ms`, `merit`,
   `merit_hex`, `resid_sha256`, `an_d_sha256`, `fd_d_sha256` plus the case
   geometry (`n_films`, `n_wl`, `n_angles`, `points`).
-* `bench_eval`-shaped files (`item5__trials.jsonl`, `pass2__*.jsonl`) carry
+* `bench_eval`-shaped files (`item5__item5_trials.jsonl`, `pass2__*.jsonl`) carry
   `simulate_us`, `simulate_blocks_us`, `simulate_min_us`, `refine_us`,
   `refine_min_us`, `merit`, `merit_fingerprint`, `residual_sha256`,
   `refine_fingerprint`, `refine_thickness_sha256`, `exit`.
@@ -46,8 +46,8 @@ not measurements; their origins are named in `../HISTORY.md` §11.
 
 | File | Origin | Size | Holds |
 |---|---|---:|---|
-| `item5__trials.jsonl` | `item5\item5_trials.jsonl` | 85 946 | The 120-run final pass-1 campaign: 5 stage builds (`baseline`, `p1`, `p2`, `p3`, `p4`) × 4 thread counts × 6 interleaved rounds, `bench_eval` `simulate` + 2-iteration `refine_us`, with fingerprints. Source of `../HISTORY.md` §4.1. |
-| `item5__trial_preview.jsonl` | `item5\item5_trial_preview.jsonl` | 34 644 | The earlier 48-run preview of the same harness (`baseline` vs `workspace`, 6 rounds × 4 thread counts). High-host-load run that mispredicted the direction at one thread and exposed the fixed-split regression at 32 threads. |
+| `item5__item5_trials.jsonl` | `item5\item5_trials.jsonl` | 85 946 | The 120-run final pass-1 campaign: 5 stage builds (`baseline`, `p1`, `p2`, `p3`, `p4`) × 4 thread counts × 6 interleaved rounds, `bench_eval` `simulate` + 2-iteration `refine_us`, with fingerprints. Source of `../HISTORY.md` §4.1. |
+| `item5__item5_trial_preview.jsonl` | `item5\item5_trial_preview.jsonl` | 34 644 | The earlier 48-run preview of the same harness (`baseline` vs `workspace`, 6 rounds × 4 thread counts). High-host-load run that mispredicted the direction at one thread and exposed the fixed-split regression at 32 threads. |
 | `item5__timings.txt` | `item5\timings.txt` | 3 770 | The worker's condensed per-stage table (UTF-16) — the numbers transcribed into `docs/perf/2026-12-pass1-item5.md`. |
 | `item5__battery.txt` | `item5\battery.txt` | 21 104 | Full verification battery log for pass 1 (UTF-16): fmt, clippy, `cargo test`, pytest, 7 check tools, 11 review scripts, 7 examples, bench fingerprint; `FAILED STEPS:` empty. |
 | `item5__preview-adaptive.txt` | `item5\preview-adaptive.txt` | 2 074 | Preview summary (UTF-16) of the first adaptive-P2 prototype: 1 T 164.271 → 177.993 µs (apparent regression), stated as 6 rounds. |
@@ -57,6 +57,17 @@ not measurements; their origins are named in `../HISTORY.md` §11.
 | `item5__run-item5.py` | `item5\run-item5.py` | 4 616 | The pass-1 measurement driver (stage builds, rotating stage/thread order, 11 blocks × 120 calls). |
 | `item5__summarize.py` | `item5\summarize.py` | 1 705 | The script that turned `item5_trials.jsonl` into `item5__timings.txt`. |
 | `item5__build-stage.ps1` | `item5\build-stage.ps1` | 1 128 | The per-stage release build script for the five snapshots. |
+
+The item5 folder also held five build snapshots (`baseline`, `p1`, `p2`, `p3`,
+`p4`) and a `workspace` copy. They were opened and listed, not copied: each is
+97 files — the repository's own `docs/`, `rust/navette/data/CIE*.json` and
+`Cargo` files — and none of them holds a result file, a log or a report, so
+there is no measurement in them that is not already in the JSONL and TXT files
+above. `item5\tree` (a checkout of the repository without `.git`, predating
+`docs/perf/`) is likewise not copied: it is a source snapshot, and the four
+documents in it that differ from the current tree are analysed in
+`../HISTORY.md` §12, which cites the snapshot explicitly so a reader can tell
+which version of a quoted line is being discussed.
 
 ## pass2 — second pass (`opticsWolf/perf-pass2`), `D:\navette_perf_forensics\pass2\`
 
