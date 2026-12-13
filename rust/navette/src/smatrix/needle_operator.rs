@@ -317,6 +317,7 @@ pub(crate) struct FieldsScratch {
     cos: Vec<Complex64>,
     beta_nm: Vec<Complex64>,
     phase: Vec<Option<Complex64>>,
+    rough: Vec<Option<(Complex64, Complex64, Complex64)>>,
     s_left: Vec<S4>,
     s_right: Vec<S4>,
     s_right_top: Vec<S4>,
@@ -382,6 +383,31 @@ impl FieldsScratch {
             }
         }
 
+        let has_rough = !normal_sym
+            && (start_idx..end_idx).any(|i| rt_slice[i + 1] != 0 && rv_slice[i + 1] > 0.0);
+        if has_rough {
+            self.rough.clear();
+            self.rough.resize(nl, None);
+            for i in start_idx..end_idx {
+                let sigma = rv_slice[i + 1];
+                let rtype = rt_slice[i + 1];
+                if rtype == 0 || sigma <= 0.0 {
+                    continue;
+                }
+                let kz1 = two_pi_lam * n_slice[i] * self.cos[i];
+                let kz2 = two_pi_lam * n_slice[i + 1] * self.cos[i + 1];
+                self.rough[i] = if rtype == 5 {
+                    let (f, ga) = nevot_croce_factors(kz1, kz2, sigma);
+                    Some((f, f, ga))
+                } else {
+                    let al = w_function_inner(2.0 * kz1 * sigma, rtype);
+                    let be = w_function_inner(2.0 * kz2 * sigma, rtype);
+                    let ga = w_function_inner((kz1 - kz2) * sigma, rtype);
+                    Some((al, be, ga))
+                };
+            }
+        }
+
         let id = (
             cplx(0.0, 0.0),
             cplx(1.0, 0.0),
@@ -395,19 +421,74 @@ impl FieldsScratch {
             &[(0i32, true), (1i32, false)]
         };
 
-        for &(pol, is_s) in pols {
-            self.s_left.clear();
+        if self.s_left.len() < nl {
             self.s_left.resize(nl, id);
-            self.s_right.clear();
             self.s_right.resize(nl, id);
-            self.s_right_top.clear();
             self.s_right_top.resize(nl, id);
-            self.ifm.clear();
             self.ifm.resize(nl, id);
+        }
 
+        for &(pol, is_s) in pols {
+            self.s_left[start_idx] = id;
+            self.s_right[end_idx] = id;
+            self.s_right_top[start_idx] = id;
+            self.s_right_top[end_idx] = id;
+
+            // Carry `y_curr` across interfaces so each interior layer's
+            // admittance (notably p-pol `n / cos`) is computed once, not twice.
+            let mut y_curr = if normal_sym {
+                n_slice[start_idx]
+            } else {
+                admittance(is_s, n_slice[start_idx], self.cos[start_idx])
+            };
             for i in start_idx..end_idx {
-                self.ifm[i] =
-                    interface_matrix(i, n_slice, &self.cos, rv_slice, rt_slice, two_pi_lam, is_s);
+                let y_next = if normal_sym {
+                    n_slice[i + 1]
+                } else {
+                    admittance(is_s, n_slice[i + 1], self.cos[i + 1])
+                };
+                let den = y_curr + y_next;
+                let den_safe = if den.norm_sqr() < LOG_MIN_SQ {
+                    cplx(LOG_MIN, LOG_MIN)
+                } else {
+                    den
+                };
+                let inv_den = den_safe.recip();
+                let r12 = (y_curr - y_next) * inv_den;
+                let r21 = -r12;
+                let t12 = y_curr * 2.0 * inv_den;
+                let t21 = y_next * 2.0 * inv_den;
+
+                let (r12m, r21m, t12m, t21m) = if has_rough {
+                    match self.rough[i] {
+                        None => (r12, r21, t12, t21),
+                        Some((rg_r12, rg_r21, rg_t)) => {
+                            (r12 * rg_r12, r21 * rg_r21, t12 * rg_t, t21 * rg_t)
+                        }
+                    }
+                } else if normal_sym {
+                    let sigma = rv_slice[i + 1];
+                    let rtype = rt_slice[i + 1];
+                    if rtype == 0 || sigma <= 0.0 {
+                        (r12, r21, t12, t21)
+                    } else if rtype == 5 {
+                        let kz1 = two_pi_lam * n_slice[i] * self.cos[i];
+                        let kz2 = two_pi_lam * n_slice[i + 1] * self.cos[i + 1];
+                        let (f, ga) = nevot_croce_factors(kz1, kz2, sigma);
+                        (r12 * f, r21 * f, t12 * ga, t21 * ga)
+                    } else {
+                        let kz1 = two_pi_lam * n_slice[i] * self.cos[i];
+                        let kz2 = two_pi_lam * n_slice[i + 1] * self.cos[i + 1];
+                        let al = w_function_inner(2.0 * kz1 * sigma, rtype);
+                        let be = w_function_inner(2.0 * kz2 * sigma, rtype);
+                        let ga = w_function_inner((kz1 - kz2) * sigma, rtype);
+                        (r12 * al, r21 * be, t12 * ga, t21 * ga)
+                    }
+                } else {
+                    (r12, r21, t12, t21)
+                };
+                self.ifm[i] = (r12m, t21m, t12m, r21m);
+                y_curr = y_next;
             }
 
             for i in start_idx..end_idx {
@@ -420,20 +501,22 @@ impl FieldsScratch {
             }
             for i in (start_idx..end_idx).rev() {
                 let mut sg = self.s_right[i + 1];
-                if i + 1 < end_idx
-                    && let Some(pp) = self.phase[i + 1]
-                {
-                    sg = star(prop(pp), sg);
-                    self.s_right_top[i + 1] = sg;
+                if i + 1 < end_idx {
+                    if let Some(pp) = self.phase[i + 1] {
+                        sg = star(prop(pp), sg);
+                        self.s_right_top[i + 1] = sg;
+                    } else {
+                        self.s_right_top[i + 1] = id;
+                    }
                 }
                 sg = star(self.ifm[i], sg);
                 self.s_right[i] = sg;
             }
 
             let view = FieldsView {
-                s_left: &self.s_left,
-                s_right: &self.s_right,
-                s_right_top: &self.s_right_top,
+                s_left: &self.s_left[..nl],
+                s_right: &self.s_right[..nl],
+                s_right_top: &self.s_right_top[..nl],
                 n: n_slice,
                 cos: &self.cos,
                 beta_nm: &self.beta_nm,
