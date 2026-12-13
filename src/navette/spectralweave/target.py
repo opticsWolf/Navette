@@ -322,6 +322,12 @@ class ColorTarget:
     integrated against an illuminant x observer pair.
 
     The default illuminant and observer are D65 and CIE 1931 2 degrees.
+    Named illuminants include ``A``, ``C``, ``D55``, ``D65``, ``D75``,
+    ``ID50``, ``ID65``, ``FL1``–``FL12``, ``FL3.1``–``FL3.15``,
+    ``HP1``–``HP5``, ``LED-B1``–``LED-B5``, ``LED-BH1``, ``LED-RGB1``,
+    ``LED-V1``, ``LED-V2``, and ``L41``. Names select the 1 nm grid
+    where available. Observer names are ``1931_2deg``, ``1964_10deg``,
+    ``2006_2deg``, and ``2006_10deg``.
     Explicit tables use ``{"wavelengths", "values"}`` for the illuminant
     and ``{"wavelengths", "xyz"}`` for the observer. Lab uses the demand
     illuminant's white point. Color demands take front R/T intensity,
@@ -520,9 +526,7 @@ def _dump_weights(weights, profile) -> dict:
 
 
 def _dump_table(spec: Union[str, dict], role: str):
-    """Name passthrough (native resolves ``D65``/``1931_2deg`` from the
-    embedded defaults) or explicit table dict with array normalization.
-    No rule checks here — the native validator owns them."""
+    """Pass names to the native catalog or normalize arrays in explicit tables."""
     if isinstance(spec, str):
         return spec
     if isinstance(spec, dict):

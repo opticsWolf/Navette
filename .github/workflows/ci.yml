@@ -71,6 +71,9 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace
 
+      - name: Color kernel without the full CIE catalog
+        run: cargo test -p navette --lib --no-default-features
+
       - name: no compiler warnings
         env:
           RUSTFLAGS: "-D warnings"

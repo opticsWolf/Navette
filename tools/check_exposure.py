@@ -149,6 +149,9 @@ ALLOWLIST = {
     "delta_e_94_single", "delta_e_cmc_single", "delta_e_din99_single",
     # DIN99 coordinates (via color demand kernel)
     "lab_to_din99",
+    # Rust convenience accessors. Python parses the same catalog via
+    # cie_table_text/parse_cie_tables and resolves typed names in ColorTarget.
+    "table", "illuminant", "observer", "cmf_1931_2deg", "illuminant_d65",
     # materials unit/grid/kk helpers (via model kernels)
     "energy_ev", "energy_ev_arr", "energy_grid", "eps2_monolog",
     "eps2_multi", "generate_from_steps", "kk_fft", "wiener_bounds",
@@ -172,7 +175,8 @@ ALLOWLIST = {
 # through a composite call (listed so the lint stays precise).
 ALIASED = {
     "validate", "evaluate", "to_state", "set_data", "from_str",
-    "as_i32", "try_from_i32", "new", "default", "names", "grid",
+    # cie::names and cie::text are bound as cie_table_names and cie_table_text.
+    "as_i32", "try_from_i32", "new", "default", "names", "text", "grid",
     "contains", "nk", "clone", "fmt",
 }
 

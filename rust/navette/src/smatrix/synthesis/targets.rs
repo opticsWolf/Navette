@@ -20,7 +20,7 @@ use super::merit::{
     SimTransform, StokesDemand, StokesQuantity,
 };
 use super::weights::{ProfileRef, WeightProfile, check_point_weights};
-use crate::color::tables::default_tables;
+use crate::color::cie;
 use crate::spectralweave::opticalweaver::{OpticalKey, SpectralData};
 use crate::spectralweave::targetweaver::{TargetKind, TargetWeaver, check_norm_mode};
 
@@ -158,8 +158,7 @@ pub struct IllumTable {
     pub values: Vec<f64>,
 }
 
-/// Illuminant: "D65" (embedded default) or an explicit table. Anything
-/// else is refused (no registry to drift — the explicit-grid rule).
+/// Illuminant from [`cie::illuminant`] or an explicit table.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum IllumJson {
@@ -175,7 +174,7 @@ pub struct CmfTable {
     pub xyz: Vec<[f64; 3]>,
 }
 
-/// Observer: "1931_2deg" (embedded default) or an explicit table.
+/// Observer from [`cie::observer`] or an explicit table.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum CmfJson {
@@ -929,15 +928,7 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
     };
     let (illum_wl, illum) = color_illuminant(&t.illuminant, "illuminant")?;
     let (cmf_wl, cmf) = match &t.observer {
-        CmfJson::Name(n) if n == "1931_2deg" => {
-            let d = default_tables();
-            (d.cmf_wl.clone(), d.cmf_xyz.clone())
-        }
-        CmfJson::Name(n) => {
-            return Err(format!(
-                "color: unknown observer {n:?} (supported names: '1931_2deg'; or pass an explicit table)."
-            ));
-        }
+        CmfJson::Name(n) => cie::observer(n).map_err(|err| format!("color: {err}"))?,
         CmfJson::Table(tab) => (tab.wavelengths.clone(), tab.xyz.clone()),
     };
     ColorDemand::new(
@@ -962,13 +953,7 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
 
 fn color_illuminant(source: &IllumJson, field: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
     match source {
-        IllumJson::Name(n) if n == "D65" => {
-            let d = default_tables();
-            Ok((d.illum_wl.clone(), d.illum.clone()))
-        }
-        IllumJson::Name(n) => Err(format!(
-            "color: unknown {field} {n:?} (supported names: 'D65'; or pass an explicit table)."
-        )),
+        IllumJson::Name(n) => cie::illuminant_for(n, field).map_err(|err| format!("color: {err}")),
         IllumJson::Table(tab) => Ok((tab.wavelengths.clone(), tab.values.clone())),
     }
 }
@@ -2520,18 +2505,10 @@ mod tests {
         let d = &spec.color_demands()[0];
         // Own-white rule: demand white == direct integration of the
         // illuminant on its native grid (bitwise — same inputs, same order).
-        let dt = default_tables();
-        let ones = vec![1.0; dt.illum_wl.len()];
-        let white = xyz_of_spectrum(
-            &ones,
-            &dt.illum_wl,
-            &dt.cmf_xyz,
-            &dt.cmf_wl,
-            &dt.illum,
-            &dt.illum_wl,
-            None,
-        )
-        .unwrap();
+        let (illum_wl, illum) = cie::illuminant_d65();
+        let (cmf_wl, cmf) = cie::cmf_1931_2deg();
+        let ones = vec![1.0; illum_wl.len()];
+        let white = xyz_of_spectrum(&ones, illum_wl, cmf, cmf_wl, illum, illum_wl, None).unwrap();
         assert_eq!(d.white, white);
     }
 

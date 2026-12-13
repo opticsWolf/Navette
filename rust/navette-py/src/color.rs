@@ -726,6 +726,18 @@ impl PyPhotometry {
 
 // ---- CIE reference tables ----------------------------------------------
 
+/// Catalog keys, relative to the embedded CIE directory.
+#[pyfunction]
+fn cie_table_names() -> Vec<&'static str> {
+    navette::color::cie::names().collect()
+}
+
+/// Original DataCite JSON for a catalog key, or None if absent.
+#[pyfunction]
+fn cie_table_text(key: &str) -> Option<&'static str> {
+    navette::color::cie::text(key)
+}
+
 /// Parse CIE DataCite JSON text into `{column: float64 array}` (thin over
 /// `color::tables::parse_cie_tables` — the single canonical parser).
 #[pyfunction]
@@ -825,6 +837,8 @@ pub fn _color(m: &Bound<'_, PyModule>) -> PyResult<()> {
         spectral_to_srgb,
         // tables (CIE reference data)
         parse_cie_tables,
+        cie_table_names,
+        cie_table_text,
         cie_xyz_triplet,
     );
     m.add_class::<PyPhotometry>()?;

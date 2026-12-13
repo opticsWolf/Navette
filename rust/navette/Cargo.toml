@@ -16,7 +16,9 @@ name = "navette"
 crate-type = ["rlib"]
 
 [features]
-default = []
+default = ["cie-data"]
+# Full CIE DataCite catalog. The color kernel's compact defaults are always built.
+cie-data = []
 # Optional least-squares backends (synthesis::optimizer, R4.4c). Off by
 # default: a standard build pulls no new dependencies, and a backend that is
 # not compiled in is an error with a rebuild hint, never a silent fallback.

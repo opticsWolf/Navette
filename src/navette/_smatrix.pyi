@@ -418,6 +418,12 @@ class WeightProfile:
 def compile_merit_spec(request_json: str) -> MeritSpec:
     """Compile TargetSet JSON, including color demands.
 
+    Color illuminants accept CIE names such as `A`, `D65`, and `FL2`,
+    using the 1 nm grid when available. Named observers are `1931_2deg`,
+    `1964_10deg`, `2006_2deg`, and `2006_10deg`. Both accept explicit
+    tables. `reference_illuminant` accepts the same names and tables as
+    `illuminant`.
+
     Color Channels accept `tolerances` as a positive scalar or an array of
     positive scales with null for ignored channels. Named distances accept
     a scalar `tolerance`. DeltaE2000 also accepts `kL`, `kC`, and `kH`.

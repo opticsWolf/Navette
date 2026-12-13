@@ -10,8 +10,8 @@ import json
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CIE = ROOT / "src" / "navette" / "data" / "CIE"
 DATA = ROOT / "rust" / "navette" / "data"
+CIE = DATA / "CIE"
 
 
 def _values(path: pathlib.Path, column: str) -> list:

@@ -93,7 +93,7 @@ def test_white_refuses_quantities_without_white_reference_semantics(quantity):
     (dict(reference="white", quantity="LCh", distance="DeltaAB", reference_illuminant="D65"),
      "reference_illuminant requires uv76 or XyY"),
     (dict(reference=(62.0, 18.0, -34.0), reference_illuminant="D65"), "requires reference"),
-    (dict(reference="white", quantity="uv76", distance="DeltaUV", reference_illuminant="A"),
+    (dict(reference="white", quantity="uv76", distance="DeltaUV", reference_illuminant="F2"),
      "unknown reference_illuminant"),
     (dict(reference="white", quantity="uv76", distance="DeltaUV",
           reference_illuminant={"wavelengths": [500.0, 510.0], "values": [1.0]}),
@@ -117,6 +117,34 @@ def test_white_reference_fields_dump_and_roundtrip():
   from navette._smatrix import compile_merit_spec
   assert compile_merit_spec(json.dumps({"color": [doc]})).n_residuals() == 1
   assert not {"reference_illuminant", "within"} & ColorTarget()._dump().keys()
+
+
+def test_named_color_sources_match_explicit_tables():
+  def power_table(key, column):
+    data = load_cie_table("sds", key)
+    return {"wavelengths": data["lambda"], "values": data[column]}
+
+  cmf = load_cie_table("cmf", "CIE_xyz_1964_10deg.json")
+  observer = {
+      "wavelengths": cmf["lambda"],
+      "xyz": np.column_stack([cmf[f"{axis}bar_10(lambda)"] for axis in "xyz"]).tolist(),
+  }
+  kwargs = dict(quantity="uv76", reference="white", distance="DeltaUV")
+  named = ColorTarget(**kwargs, illuminant="A", observer="1964_10deg", reference_illuminant="FL2")
+  explicit = ColorTarget(
+      **kwargs, illuminant=power_table("CIE_std_illum_A_1nm_S_A.json", "S_A(lambda)"),
+      observer=observer, reference_illuminant=power_table("CIE_illum_FLs_1nm_FL2.json", "FL2"),
+  )
+
+  wl = np.arange(380., 781.)
+  rows = np.linspace(0.1, 0.8, wl.size).reshape(1, -1)
+  sim = sim_curves_from_arrays(wl, {"Ru": rows}, angles_deg=np.array([0.0]))
+  merits = []
+  for target in (named, explicit):
+    col = TargetCollection()
+    col.add(target)
+    merits.append(build_merit_spec(col).merit(sim, 1e6))
+  assert 0.0 < merits[0] == merits[1]
 
 
 def test_dump_passes_names_through():
