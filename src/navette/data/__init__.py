@@ -11,7 +11,8 @@ __all__ = ["cie_names", "load_cie_table"]
 
 def __getattr__(name: str):
   if name == "data_path":
-    raise AttributeError(
+    # A from-import replaces AttributeError with a generic import error.
+    raise ImportError(
         "navette.data.data_path was removed. Use navette.data.load_cie_table(*parts).")
   raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

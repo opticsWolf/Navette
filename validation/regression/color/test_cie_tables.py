@@ -63,8 +63,10 @@ def test_catalog_keys_and_legacy_prefix():
 
 def test_removed_data_path_points_to_loader():
   from navette import data
-  with pytest.raises(AttributeError, match="load_cie_table"):
+  with pytest.raises(ImportError, match="load_cie_table"):
     data.data_path("CIE")
+  with pytest.raises(ImportError, match="load_cie_table"):
+    from navette.data import data_path
 
 def test_xyz_triplet_resolves_on_xyz_files():
   for rel in sorted(TRIPLET - {"cc/CIE_smb_cc_2deg.json"}):
