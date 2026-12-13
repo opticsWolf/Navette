@@ -1277,11 +1277,16 @@ pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
     unsafe fn crecip(ar: __m256d, ai: __m256d) -> (__m256d, __m256d) {
         unsafe {
             let ns = _mm256_fmadd_pd(ar, ar, _mm256_mul_pd(ai, ai));
-            let inv_ns = _mm256_div_pd(_mm256_set1_pd(1.0), ns);
+            let small = _mm256_cmp_pd(ns, _mm256_set1_pd(LOG_MIN_SQ), _CMP_LT_OQ);
+            let log_min = _mm256_set1_pd(LOG_MIN);
+            let ar_s = _mm256_blendv_pd(ar, log_min, small);
+            let ai_s = _mm256_blendv_pd(ai, log_min, small);
+            let ns_s = _mm256_blendv_pd(ns, _mm256_set1_pd(2.0 * LOG_MIN_SQ), small);
+            let inv_ns = _mm256_div_pd(_mm256_set1_pd(1.0), ns_s);
             let neg_zero = _mm256_set1_pd(-0.0);
             (
-                _mm256_mul_pd(ar, inv_ns),
-                _mm256_xor_pd(_mm256_mul_pd(ai, inv_ns), neg_zero),
+                _mm256_mul_pd(ar_s, inv_ns),
+                _mm256_xor_pd(_mm256_mul_pd(ai_s, inv_ns), neg_zero),
             )
         }
     }
@@ -1295,9 +1300,52 @@ pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
     }
 
     #[inline(always)]
+    unsafe fn yp_admittance(
+        nr: __m256d,
+        ni: __m256d,
+        cr: __m256d,
+        ci: __m256d,
+    ) -> (__m256d, __m256d) {
+        unsafe {
+            let sign_mask = _mm256_set1_pd(-0.0);
+            let eps_v = _mm256_set1_pd(EPS_COS);
+            let eps_sq = _mm256_set1_pd(EPS_COS * EPS_COS);
+            let zero = _mm256_setzero_pd();
+            let abs_r = _mm256_andnot_pd(sign_mask, cr);
+            let abs_i = _mm256_andnot_pd(sign_mask, ci);
+            let ns = _mm256_fmadd_pd(cr, cr, _mm256_mul_pd(ci, ci));
+            let small = _mm256_and_pd(
+                _mm256_and_pd(
+                    _mm256_cmp_pd(abs_r, eps_v, _CMP_LT_OQ),
+                    _mm256_cmp_pd(abs_i, eps_v, _CMP_LT_OQ),
+                ),
+                _mm256_cmp_pd(ns, eps_sq, _CMP_LT_OQ),
+            );
+            let cr_s = _mm256_blendv_pd(cr, eps_v, small);
+            let ci_s = _mm256_blendv_pd(ci, zero, small);
+            cdiv(nr, ni, cr_s, ci_s)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn flux_fwd_x4(ry0: __m256d, ry1: __m256d) -> __m256d {
+        unsafe {
+            let zero = _mm256_setzero_pd();
+            let one = _mm256_set1_pd(1.0);
+            let floor = _mm256_set1_pd(1e-15);
+            let ry0_ok = _mm256_cmp_pd(ry0, floor, _CMP_GT_OQ);
+            let ry1_ok = _mm256_cmp_pd(ry1, floor, _CMP_GE_OQ);
+            let num = _mm256_blendv_pd(zero, ry1, ry1_ok);
+            let den = _mm256_blendv_pd(one, ry0, ry0_ok);
+            _mm256_blendv_pd(zero, _mm256_div_pd(num, den), ry0_ok)
+        }
+    }
+
+    #[inline(always)]
     unsafe fn csqrt_forward(vr: __m256d, vi: __m256d) -> (__m256d, __m256d) {
         unsafe {
             let zero = _mm256_setzero_pd();
+            let one = _mm256_set1_pd(1.0);
             let half = _mm256_set1_pd(0.5);
             let is_real_pos = _mm256_and_pd(
                 _mm256_cmp_pd(vi, zero, _CMP_EQ_OQ),
@@ -1306,20 +1354,34 @@ pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
             if _mm256_movemask_pd(is_real_pos) == 0b1111 {
                 return (_mm256_sqrt_pd(vr), zero);
             }
-            let mag = _mm256_sqrt_pd(_mm256_fmadd_pd(vr, vr, _mm256_mul_pd(vi, vi)));
-            let re = _mm256_sqrt_pd(_mm256_mul_pd(
-                _mm256_max_pd(_mm256_add_pd(mag, vr), zero),
-                half,
-            ));
-            let im = _mm256_sqrt_pd(_mm256_mul_pd(
-                _mm256_max_pd(_mm256_sub_pd(mag, vr), zero),
-                half,
-            ));
-            // forward_branch ensures Im(cos) >= 0; flip re sign when original vi < 0
+            // Scaled magnitude avoids overflow/underflow; computing the larger
+            // root component first (`t = sqrt((|v| + |vr|) / 2)`) and deriving
+            // the smaller via `u = |vi| / (2 * t)` eliminates catastrophic
+            // cancellation when `|vi| << |vr|`.
             let sign_mask = _mm256_set1_pd(-0.0);
+            let abs_r = _mm256_andnot_pd(sign_mask, vr);
+            let abs_i = _mm256_andnot_pd(sign_mask, vi);
+            let scale = _mm256_max_pd(abs_r, abs_i);
+            let is_zero = _mm256_cmp_pd(scale, zero, _CMP_EQ_OQ);
+            let safe_scale = _mm256_blendv_pd(scale, one, is_zero);
+            let sr = _mm256_div_pd(vr, safe_scale);
+            let si = _mm256_div_pd(vi, safe_scale);
+            let mag = _mm256_mul_pd(
+                safe_scale,
+                _mm256_sqrt_pd(_mm256_fmadd_pd(sr, sr, _mm256_mul_pd(si, si))),
+            );
+            let t = _mm256_sqrt_pd(_mm256_mul_pd(_mm256_add_pd(mag, abs_r), half));
+            let safe_2t = _mm256_blendv_pd(_mm256_add_pd(t, t), one, is_zero);
+            let u = _mm256_div_pd(abs_i, safe_2t);
+
+            // When vr >= 0, (|re|, im) = (t, u); when vr < 0, (|re|, im) = (u, t).
+            // forward_branch ensures Im(cos) >= 0; flip re sign when original vi < 0.
+            let vr_neg = _mm256_cmp_pd(vr, zero, _CMP_LT_OQ);
+            let re_mag = _mm256_blendv_pd(t, u, vr_neg);
+            let im_out = _mm256_blendv_pd(u, t, vr_neg);
             let neg_vi = _mm256_cmp_pd(vi, zero, _CMP_LT_OQ);
-            let re_out = _mm256_blendv_pd(re, _mm256_xor_pd(re, sign_mask), neg_vi);
-            (re_out, im)
+            let re_out = _mm256_blendv_pd(re_mag, _mm256_xor_pd(re_mag, sign_mask), neg_vi);
+            (re_out, im_out)
         }
     }
 
@@ -1481,7 +1543,7 @@ pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
             }
             let r_sq = _mm256_fmadd_pd(s_rf_r, s_rf_r, _mm256_mul_pd(s_rf_i, s_rf_i));
             let t_sq = _mm256_fmadd_pd(s_tf_r, s_tf_r, _mm256_mul_pd(s_tf_i, s_tf_i));
-            let f_fwd = _mm256_div_pd(y_curr_r, y_first_r);
+            let f_fwd = flux_fwd_x4(y_first_r, y_curr_r);
             let t_int = _mm256_mul_pd(t_sq, f_fwd);
             let mut ra = [0.0f64; 4];
             let mut ta = [0.0f64; 4];
@@ -1506,7 +1568,7 @@ pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
         let cos0_r = _mm256_set1_pd((1.0 - sin_theta * sin_theta).max(0.0).sqrt());
         let cos0_i = zero;
         let (mut ys_curr_r, mut ys_curr_i) = cmul(n0_r, n0_i, cos0_r, cos0_i);
-        let (mut yp_curr_r, mut yp_curr_i) = cdiv(n0_r, n0_i, cos0_r, cos0_i);
+        let (mut yp_curr_r, mut yp_curr_i) = yp_admittance(n0_r, n0_i, cos0_r, cos0_i);
         let ys_first_r = ys_curr_r;
         let yp_first_r = yp_curr_r;
 
@@ -1520,7 +1582,7 @@ pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
             let (cos_next_r, cos_next_i) =
                 csqrt_forward(_mm256_sub_pd(one, rr2_r), _mm256_sub_pd(zero, rr2_i));
             let (ys_next_r, ys_next_i) = cmul(n_next_r, n_next_i, cos_next_r, cos_next_i);
-            let (yp_next_r, yp_next_i) = cdiv(n_next_r, n_next_i, cos_next_r, cos_next_i);
+            let (yp_next_r, yp_next_i) = yp_admittance(n_next_r, n_next_i, cos_next_r, cos_next_i);
 
             let phi = if idx + 1 < end_idx {
                 let d = *d_slice.get_unchecked(i_next);
@@ -1627,11 +1689,11 @@ pub(crate) unsafe fn solve_coherent_block_smooth_x4_avx2(
         let rp_v = _mm256_fmadd_pd(p_rf_r, p_rf_r, _mm256_mul_pd(p_rf_i, p_rf_i));
         let ts_v = _mm256_mul_pd(
             _mm256_fmadd_pd(s_tf_r, s_tf_r, _mm256_mul_pd(s_tf_i, s_tf_i)),
-            _mm256_div_pd(ys_curr_r, ys_first_r),
+            flux_fwd_x4(ys_first_r, ys_curr_r),
         );
         let tp_v = _mm256_mul_pd(
             _mm256_fmadd_pd(p_tf_r, p_tf_r, _mm256_mul_pd(p_tf_i, p_tf_i)),
-            _mm256_div_pd(yp_curr_r, yp_first_r),
+            flux_fwd_x4(yp_first_r, yp_curr_r),
         );
         let mut rs = [0.0f64; 4];
         let mut rp = [0.0f64; 4];

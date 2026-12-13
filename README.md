@@ -42,8 +42,8 @@ against the numba reference implementation this engine replaced.
 | Batch `unweave_collection` | **1.15-2.29x** faster than before R5.1; still the one path that can trail the reference at extreme key counts | `navette_spectral_bench` |
 | One LM thickness optimize (synthesis), with needle re-fold | **2.1 ms**, re-fold **9.1 %** overhead | `bench_refold` |
 | One needle insertion, AR coating, 61 lambda, 4 -> 26 films | scan **2.2-2.6 ms**; LM re-optimize **19-66 ms** -- the scan is ~4 % of an insertion | `bench_needle_insertion` |
-| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **45-80 % faster** than before the 0.12 speed-up passes (1 / 16 / 32 threads: -80 / -57 / -45 %); 0.12.1's AVX2 kernel moves results by ~1e-14 | `bench_conditions.py` |
-| Analytic / finite-difference thickness refinement, same design | **39-78 % faster** (analytic -55 / -43 / -39 %, finite differences -78 / -70 / -62 %) | `bench_conditions.py` |
+| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **44-76 % faster** than before the 0.12 speed-up passes (1 / 16 / 32 threads: -76 / -54 / -44 %); 0.12.1's AVX2 kernel moves results by ~1e-14 | `bench_conditions.py` |
+| Analytic / finite-difference thickness refinement, same design | **39-76 % faster** (analytic -52 / -43 / -39 %, finite differences -76 / -70 / -60 %) | `bench_conditions.py` |
 | Structure grid assert | **0.9 us** | `bench_grid_assert` |
 
 Two caveats kept deliberately visible: small grids (under ~2 000 points) are

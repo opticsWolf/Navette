@@ -211,9 +211,12 @@ def _normal_rough_absorbing_digest() -> str:
 # Re-recorded for 0.12.1 (AVX2+FMA kernel B2, s_left reuse B1): the two
 # smooth-stack digests moved in the last bits; `oblique_rough_metal` did not,
 # since rough stacks keep the scalar kernel.
+# `oblique_0_35_60` re-recorded again after the AVX2 csqrt / EPS_COS / flux
+# guard fixes from the 0.12.1 accuracy review (its absorbing layer had carried
+# the csqrt cancellation error).
 RECORDED = {
     "Windows": {
-        "oblique_0_35_60": "c4f0147cd0d17c1ad2c97196799f965b642ec0bee134f7255199e00a9ca09e86",
+        "oblique_0_35_60": "b589328459175f0cfb0c24e18f95a88aaa3ae2e6e0c4e8000c379bb6fb4f9301",
         "oblique_rough_metal": "51e8880ba5a5346bc8d9d2c3dda46bd7cd68a00ed2477458fefc9e22603dbe3c",
         "normal_rough_absorbing": "ffb327ccbe07e30ae941009b2d43d228911c31a35413f3f1c886efeb14d7a84f",
     }

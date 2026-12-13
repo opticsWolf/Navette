@@ -3562,25 +3562,96 @@ mod tests {
             // `simulate_with_deposits` must return the curves `simulate` does.
             // Since 0.12.1, `simulate` may take the 4-wide AVX2+FMA kernel on
             // smooth coherent stacks while the deposit sweep stays scalar, so
-            // the two agree to rounding (FMA contraction), not bit for bit.
-            // Each path on its own is still deterministic.
+            // the two agree to rounding (FMA, reciprocal-multiply division,
+            // operation order), not bit for bit. Each path on its own is
+            // still deterministic.
             let ctx = ctx3(ar_spec(0.0, 560.0));
             let stack = stack3(118.0, 203.0, 64.0);
-            let plain = ctx.simulate(&stack).unwrap();
-            let (with, _) = ctx.simulate_with_deposits(&stack, &[0, 1, 2]).unwrap();
-            // R and T live in [0, 1], so an absolute bound is the meaningful one.
+            let worst = vector_vs_scalar_worst(&ctx, &stack, &[0, 1, 2]);
+            assert!(worst <= 1e-13, "worst {worst:.3e}");
+            println!("  simulate vs deposits: worst |dR|,|dT| = {worst:.3e}");
+        }
+
+        /// Largest |simulate - simulate_with_deposits| over every R/T curve,
+        /// after checking both are finite and physical (R <= 1, T >= 0).
+        fn vector_vs_scalar_worst(ctx: &SmatrixContext, stack: &DesignStack, par: &[usize]) -> f64 {
+            let plain = ctx.simulate(stack).unwrap();
+            let (with, _) = ctx.simulate_with_deposits(stack, par).unwrap();
             let mut worst = 0.0f64;
             for id in DEPOSIT_CHANNELS {
                 let a = plain.curve(id).unwrap();
                 let b = with.curve(id).unwrap();
                 assert_eq!(a.len(), b.len());
                 for (x, y) in a.iter().zip(b.iter()) {
-                    let d = (x - y).abs();
-                    worst = worst.max(d);
-                    assert!(d <= 1e-12, "{id:?}: {x} vs {y}");
+                    assert!(x.is_finite() && y.is_finite(), "{id:?}: {x} vs {y}");
+                    assert!(*x <= 1.0 + 1e-14 && *x >= -1e-14, "{id:?} unphysical: {x}");
+                    worst = worst.max((x - y).abs());
                 }
             }
-            println!("  simulate vs deposits: worst |dR|,|dT| = {worst:.3e}");
+            worst
+        }
+
+        /// One film between two media, on the five-wavelength grid (four
+        /// vector lanes plus one scalar tail point) at a single angle.
+        fn one_film_case(
+            n0: f64,
+            film: (f64, f64, f64),
+            sub: (f64, f64),
+            sin_theta: f64,
+        ) -> (SmatrixContext, DesignStack) {
+            let nw = WLS.len();
+            let mut ambient = LayerSpec::constant("amb", n0, 0.0, 0.0, nw);
+            ambient.optimize = false;
+            ambient.needle = false;
+            let mut substrate = LayerSpec::constant("sub", sub.0, sub.1, 0.0, nw);
+            substrate.optimize = false;
+            substrate.needle = false;
+            let stack = DesignStack::with_films(
+                ambient,
+                substrate,
+                vec![LayerSpec::constant("F", film.0, film.1, film.2, nw)],
+            )
+            .unwrap();
+            let mut spec = MeritSpec::new();
+            demand(&mut spec, angle_of(sin_theta), CurveId::Rs, 0.0);
+            let mut ctx = ctx3(spec);
+            ctx.sin_theta = vec![sin_theta];
+            (ctx, stack)
+        }
+
+        #[test]
+        fn the_vector_kernel_keeps_weak_absorption_at_oblique_incidence() {
+            // A naive complex sqrt loses Im(cos) when |Im| << |Re|, i.e. in
+            // weakly absorbing films at oblique incidence (0.12.1 review: up
+            // to 1.1e-6 in T on a 10 um film with k = 1e-8).
+            let s60 = 60f64.to_radians().sin();
+            for k in [1e-4, 1e-6, 1e-8, 1e-10] {
+                let (ctx, stack) = one_film_case(1.0, (1.5, k, 10_000.0), (1.5, 0.0), s60);
+                let worst = vector_vs_scalar_worst(&ctx, &stack, &[0]);
+                assert!(worst <= 1e-13, "k = {k:e}: worst {worst:.3e}");
+            }
+        }
+
+        #[test]
+        fn the_vector_kernel_stays_physical_under_tir_into_a_weak_absorber() {
+            // Total internal reflection into a weakly absorbing substrate:
+            // the cancellation flipped Re(y) and gave Rs > 1, Ts < 0.
+            let s60 = 60f64.to_radians().sin();
+            for k in [1e-4, 1e-6, 1e-8, 1e-10] {
+                let (ctx, stack) = one_film_case(1.52, (1.46, 0.0, 100.0), (1.0, k), s60);
+                let worst = vector_vs_scalar_worst(&ctx, &stack, &[0]);
+                assert!(worst <= 1e-13, "k = {k:e}: worst {worst:.3e}");
+            }
+        }
+
+        #[test]
+        fn the_vector_kernel_is_finite_at_the_exact_critical_angle() {
+            // n0 sin = n_sub exactly: cos in the substrate is 0, and the
+            // p admittance n / cos needs the same EPS_COS guard as the scalar
+            // path, or Rp and Tp come back NaN on the vector lanes.
+            let (ctx, stack) = one_film_case(1.5, (1.46, 0.0, 100.0), (1.0, 0.0), 1.0 / 1.5);
+            let worst = vector_vs_scalar_worst(&ctx, &stack, &[0]);
+            assert!(worst <= 1e-12, "worst {worst:.3e}");
         }
 
         /// F0.3 (U1): the limit cycle and its absence, on the real
