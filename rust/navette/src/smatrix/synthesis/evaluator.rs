@@ -502,9 +502,7 @@ impl SmatrixContext {
             };
             (
                 pts,
-                Some(CurveDeposits::from_flat_rows(
-                    &flat_rows, n_pts, n_ch, n_par,
-                )),
+                Some(CurveDeposits::from_flat_rows(flat_rows, n_pts, n_ch, n_par)),
             )
         };
 
