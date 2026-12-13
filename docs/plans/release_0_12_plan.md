@@ -1,8 +1,11 @@
 # Release 0.12 plan
 
-Status: items 1–7 are implemented on `dev_0_12`, including color additions
-1–4, the rebench and docs pass, three bit-exact speed-up passes, the public
-CIE tables and the MPL-2.0 relicense. The release ritual is still pending.
+Status: release in progress. Items 1–7 are implemented on `dev_0_12`,
+including color additions 1–4, the rebench and docs pass, three bit-exact
+speed-up passes, the public CIE tables and the MPL-2.0 relicense. The
+version sites are bumped to 0.12.0 and the release notes and README are
+written; the tag, the wheels, the crates.io publish and the verification
+battery are still pending.
 Base: `main` at 0.11.0 (`3b27941`).
 
 Scope:
@@ -106,15 +109,16 @@ interact with item 1.
   proven — that commit changes no simulate source and the step is absent at
   one thread.
 - **Done — docs pass.** README (normalization and its migration, color
-  targets, the incidence cosine), `docs/spectralweave-target-kinds.md`
+  targets, the incidence cosine, the embedded CIE catalog and the
+  `cie-data` feature), `docs/spectralweave-target-kinds.md`
   (normalization floor/refusal and the 0.11 migration),
   `docs/materials-dispersion-usage.md` rewritten against
   `navette.materials` with runnable examples, and a historical banner on
   `docs/materials-architecture.md`. The target matrix and the site snippet
   were re-checked against the built extension.
-- **Pending — usual release ritual:** seven version sites, verification
-  battery, fingerprints, check PyPI and crates.io for the number before
-  tagging.
+- **Pending — usual release ritual:** the version sites are bumped; what
+  is left is the verification battery, a check of PyPI and crates.io for
+  the number, then the tag `v0.12.0` and the publish.
 
 ## 5. Simulate performance
 

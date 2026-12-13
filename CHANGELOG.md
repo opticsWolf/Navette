@@ -5,7 +5,19 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
-## [Unreleased]
+## [0.12.0] - absolute tolerances, the embedded CIE catalog, bit-exact speed-ups
+
+0.12.0 carries the plan in `docs/plans/release_0_12_plan.md`. Issue #5
+phase 2 is the breaking item: `auto` reads R/T/A/RB/TB/AB tolerances raw,
+relative linear refuses a near-zero curve, and its scale is the mean
+absolute value. Two additive changes sit around it — issue #4 takes the
+incidence cosine alongside the sine so grazing angles keep their
+precision, and color targets gain per-channel tolerances, `DeltaUV`,
+`DeltaAB`, ΔE2000 `kL`/`kC`/`kH`, `reference="white"`,
+`reference_illuminant` and a `within` radius. The CIE catalog now lives in
+the crate and is reachable by name from Rust and Python. Three bit-exact
+performance passes shorten simulate and thickness refinement, and the
+project moves to MPL-2.0.
 
 ### Added
 
@@ -51,8 +63,9 @@ All notable changes to Navette are recorded here. Work items reference
   - a parallel, column-major QR in Levenberg-Marquardt;
   - parallel Jacobian assembly;
   - parallel tasks sized by grid size and layer count.
-- Timings compare against 0.11 on a typical design: 24 films, 301
-  wavelengths, 5 angles, s and p targets, and dispersive materials.
+- Timings compare against `07ca063`, the commit before the speed-up
+  passes, on a typical design: 24 films, 301 wavelengths, 5 angles, s and
+  p targets, and dispersive materials.
 
   | Operation | 1 thread | 16 threads | 32 threads |
   |---|---|---|---|

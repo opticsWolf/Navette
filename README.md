@@ -42,12 +42,18 @@ against the numba reference implementation this engine replaced.
 | Batch `unweave_collection` | **1.15-2.29x** faster than before R5.1; still the one path that can trail the reference at extreme key counts | `navette_spectral_bench` |
 | One LM thickness optimize (synthesis), with needle re-fold | **2.1 ms**, re-fold **9.1 %** overhead | `bench_refold` |
 | One needle insertion, AR coating, 61 lambda, 4 -> 26 films | scan **2.2-2.6 ms**; LM re-optimize **19-66 ms** -- the scan is ~4 % of an insertion | `bench_needle_insertion` |
+| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **31-51 % faster** than before the 0.12 speed-up passes and **bit-identical** (1 / 16 / 32 threads: -51 / -42 / -31 %) | `bench_conditions.py` |
+| Analytic / finite-difference thickness refinement, same design | **34-57 % faster**, bit-identical (analytic -38 / -41 / -34 %, finite differences -57 / -54 / -44 %) | `bench_conditions.py` |
 | Structure grid assert | **0.9 us** | `bench_grid_assert` |
 
 Two caveats kept deliberately visible: small grids (under ~2 000 points) are
 dispatch-bound and still behind the numba kernel; and in needle synthesis the
 time goes to the thickness re-optimization after each insertion, not to the
-needle scan, so a faster scan would barely move a design run.
+needle scan, so a faster scan would barely move a design run. The 0.12 gains
+are smallest on graded layers, on tiny problems at many threads, and on stacks
+whose neighbouring materials do not alternate (the alternating-layer reuse then
+does not apply); the reports, the 17-case matrix behind those rows and the two
+measured-but-unapplied patches are in [docs/perf/](docs/perf/README.md).
 
 ### 3. Partial Coherence Support
 
@@ -276,7 +282,7 @@ Navette/
 │   └── navette-py/           # PyO3 aggregator -> navette._navette (one wheel)
 ├── validation/               # tests, parity, benches, goldens + references (see validation/README.md)
 ├── tools/check_exposure.py   # bidirectional exposure lint (CI)
-├── examples/  docs/plans/  benchmarks/
+├── examples/  docs/plans/  docs/perf/  benchmarks/
 ```
 
 ### Install & build
@@ -285,7 +291,9 @@ Use `navette.data.cie_names()` to list the bundled CIE tables and
 `navette.data.load_cie_table(key)` to read one as NumPy arrays. The Rust API
 is `navette::color::cie`. Rust consumers can set `default-features = false`
 to omit the catalog while retaining the D65 and CIE 1931 2° defaults.
-See the [CIE data attribution](rust/navette/data/NOTICE).
+See the [CIE data attribution](rust/navette/data/NOTICE). The 0.11
+`navette.data.data_path` is gone in 0.12; `load_cie_table()` reads the
+embedded tables directly.
 
 ```powershell
 # Single aggregated native extension (navette._navette, all engines):
@@ -347,6 +355,18 @@ an optional, matching-length `cos_theta=` array. The synthesis context
 (`SmatrixContext`) stores its angle grid as sines and reconstructs the
 cosine, so a synthesis forward model keeps the cosine-reconstruction limit
 at grazing.
+
+The CIE data keeps the same split. The 97 DataCite tables live once, in
+the engine crate (`rust/navette/data/CIE/`), behind the default
+`cie-data` cargo feature: the engine compiles them into the binary and
+exposes keys, raw JSON, parsed tables and typed illuminant/observer
+accessors through `navette::color::cie`. Python holds no copy of its own
+— `navette.data` is a loader over the native module
+(`navette._color::cie_table_names` and `cie_table_text`), so
+`load_cie_table()` hands back exactly the arrays Rust parses, and the
+wheel's tables cannot drift from the crate's. The compact D65 and CIE
+1931 2° tables the color kernel always needs are compiled in whether or
+not the catalog is.
 
 ### CI
 
@@ -412,12 +432,14 @@ quietly replaced by a different solver.
 | `"builtin"` (default) | This crate's bounded Levenberg-Marquardt: QR step solve, gain-ratio damping, analytic Jacobian. Bounds are enforced by vetoing and clamping the solved step, so a thickness **may finish exactly on a bound** — which is how the synthesis loop learns a film wants removing. |
 | `"trf"` | Trust-region reflective (Branch-Coleman-Li), the reference method for *bounded* least squares and the same algorithm as `scipy.optimize.least_squares(method="trf")`. Hand-rolled, no dependency, always available. Bounds enter the subproblem rather than clipping its answer, so a boundary optimum is handled by construction — but its iterates are strictly interior, so it stops one ULP short of a bound instead of on it. `lambda_*` and `damping` do nothing here. |
 
-#### Optional cargo features
+#### Cargo features
 
-Off by default, so a standard wheel pulls no extra dependencies.
+`cie-data` is on by default and is what the wheel ships; the optimizer
+backends below are off, so a standard wheel pulls no extra dependencies.
 
 | Feature | What it adds |
 |---|---|
+| `cie-data` (default) | The full 97-table CIE catalog inside the engine crate: `navette::color::cie` in Rust, `navette.data` in Python, and the named illuminants and observers color targets accept. `default-features = false` drops the catalog and keeps the compact D65 and CIE 1931 2° tables, which are always compiled in. |
 | `opt-minpack-lm` | `LmConfig(backend="minpack_lm")` — the `levenberg-marquardt` crate (MINPACK `lmdif`-derived, MIT), as a reference to compare the built-in LM against. Unbounded, so it runs on an interior reparametrization: its optima are strictly inside the thickness box, where the built-in's may sit exactly on it. |
 | `opt-argmin` | `LmConfig(backend="argmin_gauss_newton")` and `"argmin_trust_region"` — two solvers from the argmin ecosystem (MIT/Apache-2.0), as **baselines**, not as candidates. Both unbounded. The Gauss-Newton one is undamped, so it raises as soon as `JᵀJ` is singular — a film driven toward zero thickness is enough — and it refuses two of the three refold starts in `validation/review/lm_check.py`. The trust region finds the right optimum but has no convergence test of its own, so it always runs the full `max_iterations`: 218–393 residual evaluations where `"trf"` takes 8–32. Shares `nalgebra` with `opt-minpack-lm`. |
 | `opt-basin` | `LmConfig(backend="basin_lm_qr")` and `"basin_trf"` — Basin's pivoted-QR LM and full trust-region reflective solver (MIT/Apache-2.0), using its plain `Vec` backend. LM uses the interior reparametrization, so a far start can saturate at a bound — reported as `StuckAtBound` rather than as convergence; full TRF handles bounds and fixed coordinates natively. It also adds basin's global methods to the fit engine's global stages: `"basin_de"`, `"de_inject"` and `"cma_es"` (the native `"de"` and `"de_best"` are in every build). See the [tolerance mappings, evaluation budgets, and comparisons](docs/basin-backends.md). |
@@ -428,7 +450,7 @@ maturin develop --release --features opt-argmin
 maturin develop --release --features opt-basin
 ```
 
-The released packages carry none of these. The PyPI wheels are built with
+The released packages carry none of the backends. The PyPI wheels are built with
 default features, so after `pip install navette`,
 `available_lsq_backends()` lists only `"builtin"` and `"trf"`. PyPI has no
 source distribution for pip to rebuild with a feature, so getting one means
@@ -437,7 +459,7 @@ that checkout. The crate on crates.io has the same defaults; a Rust user
 switches a backend on in `Cargo.toml`:
 
 ```toml
-navette = { version = "0.11", features = ["opt-basin"] }
+navette = { version = "0.12", features = ["opt-basin"] }
 ```
 
 Manual fallback: `cargo publish -p navette`;
