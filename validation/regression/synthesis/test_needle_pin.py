@@ -213,9 +213,11 @@ def _strip_keys(obj, drop):
 # Re-recorded (Windows) for 0.12.1: the 4-wide AVX2+FMA kernel (B2) and the
 # s_left reuse (B1) move the last bits. Same design as 0.12.0 (5 layers,
 # 1100.4845953425197 nm, final_mf 687.9059690555 to 1e-14 relative).
+# Linux from CI run 49141004209 (``6ea46f5``, ubuntu-24.04; the python and
+# the dependency-floors jobs printed the same digest).
 RECORDED_DIGESTS = {
     "Windows": "49fe548b10b9c842ab55b8d954ba81032d7312a0a940204397f85550e8dc2e8b",
-    "Linux": "3a28c21671108846213083f5c66ad5fb5bfe3b75c989bfd0d8c4133f36b719bd",
+    "Linux": "5d363788a0cd6046191b3b32bd864f7c31eaa5bb799ec1710561b846ef813cba",
 }
 DIGEST = RECORDED_DIGESTS.get(platform.system())
 
