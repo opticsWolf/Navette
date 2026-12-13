@@ -41,13 +41,30 @@ All notable changes to Navette are recorded here. Work items reference
 
 ### Performance
 
-- Synthesis reuses wavelength indices and reciprocals across angles, and
-  the solver sizes parallel tasks by grid size and layer count. On the
-  Windows synthesis benchmark, median `simulate` time fell from 155.76
-  to 130.48 µs at one thread (16.2%), 48.21 to 45.91 µs at eight (4.8%),
-  and 37.67 to 33.89 µs at sixteen (10.0%). At the default 32 threads,
-  the median was 41.63 → 41.28 µs, within the observed timing spread.
-  The merit and needle fingerprints match the previous build.
+- Synthesis simulation and thickness refinement are faster, with
+  bit-identical results. The changes include:
+  - shared wavelength indices and reciprocals;
+  - one s/p solve at normal incidence;
+  - reuse of reversed interfaces in alternating stacks;
+  - a per-refinement cache of indices, cosines and Fresnel amplitudes;
+  - compact intensity sweeps and reused scratch buffers;
+  - a parallel, column-major QR in Levenberg-Marquardt;
+  - parallel Jacobian assembly;
+  - parallel tasks sized by grid size and layer count.
+- Timings compare against 0.11 on a typical design: 24 films, 301
+  wavelengths, 5 angles, s and p targets, and dispersive materials.
+
+  | Operation | 1 thread | 16 threads | 32 threads |
+  |---|---|---|---|
+  | `simulate` | 51% faster | 42% faster | 31% faster |
+  | Analytic thickness refinement | 38% faster | 41% faster | 34% faster |
+  | Finite-difference refinement | 57% faster | 54% faster | 44% faster |
+
+  Graded layers gain less, and non-alternating stacks miss the
+  alternating-stack reuse. Measurements and remaining proposals are in
+  `docs/perf/`.
+- The refinement cache is used only when every LM parameter is a film
+  thickness. Debug builds re-check it after every step.
 
 ### License
 

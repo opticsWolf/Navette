@@ -1,8 +1,8 @@
 # Release 0.12 plan
 
-Status: items 1–5 are implemented on `dev_0_12`, including color additions
-1–4, the rebench and docs pass, and the simulate speed-ups. The release
-ritual is still pending.
+Status: items 1–7 are implemented on `dev_0_12`, including color additions
+1–4, the rebench and docs pass, three bit-exact speed-up passes, the public
+CIE tables and the MPL-2.0 relicense. The release ritual is still pending.
 Base: `main` at 0.11.0 (`3b27941`).
 
 Scope:
@@ -11,7 +11,8 @@ Scope:
 2. Issue #4: accept cos θ near grazing incidence. Additive.
 3. New color targets: distances that ignore lightness, and a white-point reference. Additive.
 4. Before the release: rebench and a docs pass.
-5. Improve simulate throughput while preserving bit-exact results.
+5. Improve simulate and refinement throughput while preserving bit-exact results.
+6. Public CIE tables: one embedded copy in the crate, typed accessors, named illuminants and observers.
 7. Relicense to MPL-2.0, mechanically: SPDX headers, manifests, docs, `LICENSE`.
 
 ## 1. Issue #5 Phase 2: normalization (breaking)
@@ -140,6 +141,41 @@ at the default count. All 120 timing processes matched the merit
 fingerprint `46dc154d6946ee40`. The Windows needle pin, differential
 tests, and full verification battery passed.
 
+### Passes 2 and 3
+
+The numbers above came from a small fixture (61 wavelengths, 0° and 30°,
+lossless materials). Two further passes measured and optimized a 17-case
+matrix of realistic conditions (`validation/benches/synthesis/bench_conditions.py`).
+The baseline case is 24 films, 301 wavelengths, 5 angles, different s and p
+targets, and dispersive materials. The other cases vary spectral range,
+angle count (including oblique-only and 29 angles), targets, absorbing
+layers, roughness, interfaces, graded layers and film count.
+
+- **Pass 2:** one s/p solve at normal incidence, compact intensity sweeps,
+  reused per-thread scratch, and an LM cache of everything that is not a
+  thickness.
+- **Pass 3:** a parallel column-major QR, parallel Jacobian assembly, an LM
+  cache of cosines and Fresnel amplitudes, and reuse of reversed interfaces
+  in alternating stacks.
+- **Cache guard:** the LM cache is used only when every parameter is a
+  thickness. Debug builds re-check it after every step.
+
+Against `07ca063`, the baseline case is:
+
+| | 1 thread | 16 threads | 32 threads |
+|---|---|---|---|
+| `simulate` | −51 % | −42 % | −31 % |
+| refine, analytic | −38 % | −41 % | −34 % |
+| refine, finite differences | −57 % | −54 % | −44 % |
+
+Every case gave bit-identical results across all four builds. New pins in
+`test_oblique_and_normal_pin.py` cover oblique angles with different s and
+p targets. Reports, rejected ideas, and the two open patches that change
+results are in `docs/perf/`:
+
+- **B1:** `s_left` reuse.
+- **B2:** an AVX2 kernel.
+
 ## 6. Public CIE tables
 
 The 97 original DataCite JSON files live in `rust/navette/data/CIE/`.
@@ -162,7 +198,8 @@ where available.
 3. Color items 1-4.
 4. Rebench and docs.
 5. Simulate speed-ups.
-6. Public CIE tables, then the 0.12.0 release.
+6. Public CIE tables.
+7. Relicense to MPL-2.0, then the 0.12.0 release.
 
 ## Open decisions
 
