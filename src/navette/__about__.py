@@ -11,7 +11,7 @@ __description__: Final[str] = (
 )
 __version__: Final[str] = "0.11.0"
 __author__: Final[str] = "opticsWolf"
-__license__: Final[str] = "LGPL-3.0-or-later"
+__license__: Final[str] = "MPL-2.0"
 __copyright__: Final[str] = "Copyright (c) 2026 opticsWolf"
 
 

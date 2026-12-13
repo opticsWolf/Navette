@@ -4,6 +4,7 @@ version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
+license-file.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "Unified optical thin-film engine: color, interpolation, S-matrix, spectral weaving, materials, stack model."
@@ -22,15 +23,15 @@ cie-data = []
 # Optional least-squares backends (synthesis::optimizer, R4.4c). Off by
 # default: a standard build pulls no new dependencies, and a backend that is
 # not compiled in is an error with a rebuild hint, never a silent fallback.
-# Both crates are MIT, which is compatible with this crate's LGPL-3.0-or-later.
+# Both crates are MIT, which is compatible with this crate's MPL-2.0.
 opt-minpack-lm = ["dep:levenberg-marquardt", "dep:nalgebra"]
 # The argmin ecosystem's Gauss-Newton and trust-region solvers. Shares
 # `nalgebra` with the feature above via argmin-math's `nalgebra_0_34` backend,
 # so enabling both pulls one linear-algebra crate, not two. argmin is
-# MIT/Apache-2.0 dual-licensed; both are compatible with LGPL-3.0-or-later.
+# MIT/Apache-2.0 dual-licensed; both are compatible with MPL-2.0.
 opt-argmin = ["dep:argmin", "dep:argmin-math", "dep:nalgebra"]
 # Basin's Vec backend needs no optional linear-algebra features. Basin is
-# MIT/Apache-2.0 dual-licensed, compatible with LGPL-3.0-or-later.
+# MIT/Apache-2.0 dual-licensed, compatible with MPL-2.0.
 opt-basin = ["dep:basin"]
 # A2 introspection: cheap accessors into the already-built merit/LM problem
 # (per-target merit parts and the thickness residual Jacobian). Off by default

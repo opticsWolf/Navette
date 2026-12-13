@@ -13,7 +13,11 @@ edition = "2021"
 # workspace. Stated here so the README's Rust badge is backed by the manifest
 # instead of being a number someone has to remember to update.
 rust-version = "1.88"
-license = "LGPL-3.0-or-later"
+license = "MPL-2.0"
+# The licence text lives once, at the repo root. `license-file` is what gets
+# it into the published .crate: cargo copies the file in and rewrites the
+# packaged manifest to `license-file = "LICENSE"` next to the SPDX `license`.
+license-file = "LICENSE"
 authors = ["opticsWolf"]
 repository = "https://github.com/opticsWolf/Navette"
 

@@ -5,7 +5,7 @@
 [![PyPI](https://img.shields.io/pypi/v/navette?logo=pypi&logoColor=white&label=PyPI)](https://pypi.org/project/navette/)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?logo=rust)](rust/navette/Cargo.toml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white)](pyproject.toml)
-[![License: LGPL-3.0-or-later](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue)](COPYING.LESSER)
+[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 [![CI](https://github.com/opticsWolf/Navette/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/opticsWolf/Navette/actions/workflows/ci.yml)
 
 **Navette** is a high-performance, physically rigorous 1D optical engine designed for the simulation of light propagation in stratified media. Built on a modern **Scattering Matrix (S-matrix)** architecture, it offers a numerically stable and vectorized alternative to traditional Transfer Matrix Methods (TMM).
@@ -442,3 +442,10 @@ navette = { version = "0.11", features = ["opt-basin"] }
 
 Manual fallback: `cargo publish -p navette`;
 `maturin upload target/wheels/navette-X.Y.Z-*.whl`.
+
+### License
+
+Navette is licensed under the [Mozilla Public License 2.0](LICENSE) (MPL-2.0);
+0.11.0 and earlier were LGPL-3.0-or-later. The bundled CIE colorimetric data
+(`rust/navette/data/`, with the `NOTICE` beside them) are not ours to
+relicense and stay **CC-BY-SA 4.0**, as their upstream labels require.

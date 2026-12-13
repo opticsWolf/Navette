@@ -49,6 +49,11 @@ All notable changes to Navette are recorded here. Work items reference
   the median was 41.63 → 41.28 µs, within the observed timing spread.
   The merit and needle fingerprints match the previous build.
 
+### License
+
+- Navette is now licensed under the Mozilla Public License 2.0 (previously
+  LGPL-3.0-or-later). The bundled CIE data remain CC-BY-SA 4.0.
+
 ## [0.11.0] - native A4 material bounds, gradient interlayers, absolute tolerances, best-design retention
 
 0.11.0 was never published on its own, so this release carries everything

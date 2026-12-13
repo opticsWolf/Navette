@@ -12,6 +12,7 @@ Scope:
 3. New color targets: distances that ignore lightness, and a white-point reference. Additive.
 4. Before the release: rebench and a docs pass.
 5. Improve simulate throughput while preserving bit-exact results.
+7. Relicense to MPL-2.0, mechanically: SPDX headers, manifests, docs, `LICENSE`.
 
 ## 1. Issue #5 Phase 2: normalization (breaking)
 
