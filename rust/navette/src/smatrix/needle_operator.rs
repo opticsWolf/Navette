@@ -406,15 +406,8 @@ impl FieldsScratch {
             self.ifm.resize(nl, id);
 
             for i in start_idx..end_idx {
-                self.ifm[i] = interface_matrix(
-                    i,
-                    n_slice,
-                    &self.cos,
-                    rv_slice,
-                    rt_slice,
-                    two_pi_lam,
-                    is_s,
-                );
+                self.ifm[i] =
+                    interface_matrix(i, n_slice, &self.cos, rv_slice, rt_slice, two_pi_lam, is_s);
             }
 
             for i in start_idx..end_idx {

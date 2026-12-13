@@ -503,7 +503,9 @@ impl SmatrixContext {
             };
             (
                 pts,
-                Some(CurveDeposits::from_flat_rows(&flat_rows, n_pts, n_ch, n_par)),
+                Some(CurveDeposits::from_flat_rows(
+                    &flat_rows, n_pts, n_ch, n_par,
+                )),
             )
         };
 
@@ -605,9 +607,8 @@ impl SmatrixContext {
             // Layer 0's real index per wavelength (front reference)...
             let n_front_re: Arc<[f64]> = (0..nw).map(|w| n_stack_cache[w * nl].re).collect();
             // ...and the substrate's (exit reference; unused front-only).
-            let n_back_re: Arc<[f64]> = (0..nw)
-                .map(|w| n_stack_cache[w * nl + nl - 1].re)
-                .collect();
+            let n_back_re: Arc<[f64]> =
+                (0..nw).map(|w| n_stack_cache[w * nl + nl - 1].re).collect();
             (total_d, n_front_re, n_back_re)
         } else {
             static ONE_F64: OnceLock<Arc<[f64]>> = OnceLock::new();
@@ -4496,32 +4497,29 @@ mod tests {
                         .sum::<Complex64>()
                 }),
             ),
-            (
-                "point: deposit_row (2 pols)",
-                {
-                    let mut scratch = FieldsScratch::default();
-                    let mut row = vec![0.0f64; 4 * n_films];
-                    time(reps * 10, || {
-                        deposit_row_into(
-                            &mut scratch,
-                            &n_slice,
-                            &sa.thicknesses,
-                            &sa.rough_vals,
-                            &sa.rough_types,
-                            0,
-                            nl - 1,
-                            lam,
-                            nsin,
-                            &rows,
-                            n_films,
-                            false,
-                            false,
-                            &mut row,
-                        );
-                        row[0]
-                    })
-                },
-            ),
+            ("point: deposit_row (2 pols)", {
+                let mut scratch = FieldsScratch::default();
+                let mut row = vec![0.0f64; 4 * n_films];
+                time(reps * 10, || {
+                    deposit_row_into(
+                        &mut scratch,
+                        &n_slice,
+                        &sa.thicknesses,
+                        &sa.rough_vals,
+                        &sa.rough_types,
+                        0,
+                        nl - 1,
+                        lam,
+                        nsin,
+                        &rows,
+                        n_films,
+                        false,
+                        false,
+                        &mut row,
+                    );
+                    row[0]
+                })
+            }),
         ];
         let mut c = ctx.clone();
         let lm_us = time(5, || {

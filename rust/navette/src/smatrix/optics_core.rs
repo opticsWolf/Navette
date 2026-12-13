@@ -473,7 +473,11 @@ pub const ROUGHNESS_CAP_RATIO: f64 = 2.0;
 /// into solver input calls this, so all solve paths read the same array.
 /// `ratio <= 0` turns the cap off. When no cap binds, the result is
 /// bit-identical to `rough_vals`.
-pub fn apply_effective_roughness_in_place(thicknesses: &[f64], rough_vals: &mut [f64], ratio: f64) {
+pub(crate) fn apply_effective_roughness_in_place(
+    thicknesses: &[f64],
+    rough_vals: &mut [f64],
+    ratio: f64,
+) {
     let n = rough_vals.len().min(thicknesses.len());
     if ratio <= 0.0 || n < 3 {
         return;
