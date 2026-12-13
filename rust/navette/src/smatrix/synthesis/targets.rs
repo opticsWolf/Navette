@@ -2244,7 +2244,7 @@ mod tests {
                 .contains("unknown illuminant")
         );
         assert!(
-            bad(&|t| t.observer = CmfJson::Name("1964_10deg".to_string()))
+            bad(&|t| t.observer = CmfJson::Name("unknown".to_string()))
                 .contains("unknown observer")
         );
         assert!(
