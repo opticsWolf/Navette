@@ -2350,6 +2350,48 @@ impl DesignStack {
         self.materialize_solver_arrays(1, |cache, i, n| cache[i] = n)
     }
 
+    /// Precomputed thickness-invariant solver arrays for an LM refinement
+    /// round. `set_thickness` only updates film thicknesses (profiles are
+    /// never refreshed mid-LM), so `n_stack_cache`, `inv_n_cache`,
+    /// `incoherent_flags`, `rough_types`, and raw `rough_vals` stay
+    /// bit-identical across every residual and Jacobian evaluation.
+    pub(crate) fn cached_solver_base(&self) -> CachedSolverBase {
+        let n_layers = self.total_layer_count();
+        let nw = self.num_wavs;
+        let mut n_stack_cache = vec![Complex64::default(); nw * n_layers];
+        let mut base_thicknesses = vec![0.0f64; n_layers];
+        let mut incoherent_flags = vec![0i32; n_layers];
+        let mut rough_types = vec![0i32; n_layers];
+        let mut raw_rough_vals = vec![0.0f64; n_layers];
+
+        for (slot, layer) in std::iter::once(&self.ambient)
+            .chain(self.films.iter())
+            .chain(std::iter::once(&self.substrate))
+            .enumerate()
+        {
+            base_thicknesses[slot] = layer.d_nm;
+            incoherent_flags[slot] = i32::from(!layer.coherent);
+            rough_types[slot] = layer.rough_type;
+            raw_rough_vals[slot] = layer.rough_val;
+            for (w, &n) in layer.nk[..nw].iter().enumerate() {
+                n_stack_cache[w * n_layers + slot] = n;
+            }
+        }
+        let inv_n_cache: Vec<Complex64> = n_stack_cache.iter().map(|&n| 1.0 / n).collect();
+        let has_roughness = self.roughness_cap > 0.0 && raw_rough_vals.iter().any(|&r| r > 0.0);
+        CachedSolverBase {
+            n_stack_cache,
+            inv_n_cache,
+            base_thicknesses,
+            incoherent_flags,
+            rough_types,
+            raw_rough_vals,
+            roughness_cap: self.roughness_cap,
+            has_roughness,
+            n_layers,
+        }
+    }
+
     fn materialize_solver_arrays<T: Copy + Default>(
         &self,
         index_stride: usize,
@@ -2606,6 +2648,19 @@ pub(crate) fn refresh_count() -> usize {
 // ---------------------------------------------------------------------------
 // SolverArrays
 // ---------------------------------------------------------------------------
+
+/// Thickness-invariant solver caches shared across one LM refinement solve.
+pub(crate) struct CachedSolverBase {
+    pub n_stack_cache: Vec<Complex64>,
+    pub inv_n_cache: Vec<Complex64>,
+    pub base_thicknesses: Vec<f64>,
+    pub incoherent_flags: Vec<i32>,
+    pub rough_types: Vec<i32>,
+    pub raw_rough_vals: Vec<f64>,
+    pub roughness_cap: f64,
+    pub has_roughness: bool,
+    pub n_layers: usize,
+}
 
 /// Flat solver input arrays (mirrors loom_structure.SolverArrays).
 #[derive(Clone, Debug)]

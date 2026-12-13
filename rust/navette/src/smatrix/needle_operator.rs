@@ -326,6 +326,8 @@ pub(crate) struct FieldsScratch {
 impl FieldsScratch {
     /// Build `(s, p)` fields for `[start_idx, end_idx]` into reusable buffers
     /// and invoke `f(pol, &view)` for `pol = 0` (s) then `pol = 1` (p).
+    /// Returns `true` if normal-incidence symmetry applied (in which case `f`
+    /// was called only once for `pol = 0` and the caller may mirror `s` to `p`).
     /// Arithmetic is bit-identical to [`build_stack_fields_range_dual`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_dual_fields(
@@ -339,7 +341,7 @@ impl FieldsScratch {
         lam: f64,
         nsin_fi: Complex64,
         mut f: impl FnMut(i32, &FieldsView<'_>),
-    ) {
+    ) -> bool {
         assert!(start_idx < end_idx && end_idx < n_slice.len());
         let two_pi_lam = 2.0 * PI / lam;
         let nl = n_slice.len();
@@ -448,12 +450,8 @@ impl FieldsScratch {
                 end: end_idx,
             };
             f(pol, &view);
-            if normal_sym {
-                // At normal incidence with Re(n) > 0, Im(n) >= +0.0, s and p
-                // admittances and field sweeps are bit-for-bit identical.
-                f(1, &view);
-            }
         }
+        normal_sym
     }
 }
 
