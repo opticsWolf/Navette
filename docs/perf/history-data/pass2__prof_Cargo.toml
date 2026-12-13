@@ -1,0 +1,15 @@
+[package]
+name = "navette-prof"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+navette = { path = "C:/Users/Main/orca/workspaces/Navette/perf-pass2/rust/navette" }
+num-complex = "0.4"
+rayon = "1.10"
+mimalloc = { version = "0.1", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
