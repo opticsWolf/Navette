@@ -4336,26 +4336,36 @@ mod tests {
                 "point: slopes, all films (1 pol)",
                 time(reps * 10, || {
                     (1..nl - 1)
-                        .map(|j| thickness_slopes_ddz(&fields, j, lam)[0])
+                        .map(|j| {
+                            crate::smatrix::needle_operator::thickness_slopes_ddz(&fields, j, lam)
+                                [0]
+                        })
                         .sum::<Complex64>()
                 }),
             ),
             (
                 "point: deposit_row (2 pols)",
-                time(reps * 10, || {
-                    deposit_row(
-                        &n_slice,
-                        &sa,
-                        0,
-                        nl - 1,
-                        lam,
-                        nsin,
-                        &rows,
-                        n_films,
-                        false,
-                        false,
-                    )
-                }),
+                {
+                    let mut scratch = FieldsScratch::default();
+                    let mut row = vec![0.0f64; 4 * n_films];
+                    time(reps * 10, || {
+                        deposit_row_into(
+                            &mut scratch,
+                            &n_slice,
+                            &sa,
+                            0,
+                            nl - 1,
+                            lam,
+                            nsin,
+                            &rows,
+                            n_films,
+                            false,
+                            false,
+                            &mut row,
+                        );
+                        row[0]
+                    })
+                },
             ),
         ];
         let mut c = ctx.clone();

@@ -344,9 +344,23 @@ impl FieldsScratch {
         let two_pi_lam = 2.0 * PI / lam;
         let nl = n_slice.len();
 
+        let normal_sym = nsin_fi.re == 0.0
+            && nsin_fi.im == 0.0
+            && n_slice[start_idx..=end_idx].iter().all(|n| {
+                n.re.is_finite()
+                    && n.im.is_finite()
+                    && n.re > 0.0
+                    && n.im >= 0.0
+                    && !n.im.is_sign_negative()
+            });
+
         self.cos.clear();
-        self.cos
-            .extend(n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)));
+        if normal_sym {
+            self.cos.resize(nl, cplx(1.0, 0.0));
+        } else {
+            self.cos
+                .extend(n_slice.iter().map(|&n| cos_from_nsin(nsin_fi, n)));
+        }
 
         self.beta_nm.clear();
         self.beta_nm
@@ -373,7 +387,13 @@ impl FieldsScratch {
             cplx(0.0, 0.0),
         );
 
-        for (pol, is_s) in [(0i32, true), (1i32, false)] {
+        let pols: &[(i32, bool)] = if normal_sym {
+            &[(0i32, true)]
+        } else {
+            &[(0i32, true), (1i32, false)]
+        };
+
+        for &(pol, is_s) in pols {
             self.s_left.clear();
             self.s_left.resize(nl, id);
             self.s_right.clear();
@@ -428,6 +448,11 @@ impl FieldsScratch {
                 end: end_idx,
             };
             f(pol, &view);
+            if normal_sym {
+                // At normal incidence with Re(n) > 0, Im(n) >= +0.0, s and p
+                // admittances and field sweeps are bit-for-bit identical.
+                f(1, &view);
+            }
         }
     }
 }
