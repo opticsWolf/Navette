@@ -110,6 +110,11 @@ pub fn csqrt_fast(z: Complex64) -> Complex64 {
     if a == 0.0 && b == 0.0 {
         return cplx(0.0, 0.0);
     }
+    if b == 0.0 && a > 0.0 && a <= f64::MAX * 0.5 {
+        // hypot(a, ±0) is a. Doubling a and halving it are both exact
+        // in this range, and dividing b by a positive value keeps its sign.
+        return cplx(a.sqrt(), b);
+    }
     let m = a.hypot(b); // |z|, correctly-rounded (accurate, no a^2+b^2 intermediate)
     if a >= 0.0 {
         let re = ((m + a) * 0.5).sqrt();
@@ -362,8 +367,13 @@ pub fn sanitize_incident_index(nk: &[Complex64]) -> Option<(Vec<Complex64>, Stri
 /// argument reduction between sine and cosine.
 #[inline(always)]
 pub fn cexp_fast(z: Complex64) -> Complex64 {
-    let e = z.re.exp();
     let (s, c) = z.im.sin_cos();
+    if z.re == 0.0 && z.im.is_finite() {
+        // exp(±0) is exactly 1, so multiplying would preserve these bits,
+        // including the sign of a zero sine. Leave nonfinite inputs alone.
+        return Complex64::new(c, s);
+    }
+    let e = z.re.exp();
     Complex64::new(e * c, e * s)
 }
 
@@ -661,6 +671,32 @@ pub(crate) fn grad_nonuniform_adjoint(c: &[f64], x: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lossless_fast_paths_preserve_signed_zero_and_sqrt_overflow() {
+        let bits = |z: Complex64| (z.re.to_bits(), z.im.to_bits());
+        for a in [
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            0.125,
+            1.0,
+            f64::MAX * 0.5,
+            f64::MAX,
+        ] {
+            for b in [0.0, -0.0] {
+                let re = ((a.hypot(b) + a) * 0.5).sqrt();
+                let old = cplx(re, b / (2.0 * re));
+                assert_eq!(bits(csqrt_fast(cplx(a, b))), bits(old), "{a:e}, {b:e}");
+            }
+        }
+        for re in [0.0_f64, -0.0] {
+            for im in [0.0_f64, -0.0, f64::from_bits(1), 0.7, -15.0, f64::MAX] {
+                let (s, c) = im.sin_cos();
+                let old = cplx(re.exp() * c, re.exp() * s);
+                assert_eq!(bits(cexp_fast(cplx(re, im))), bits(old), "{re:e}, {im:e}");
+            }
+        }
+    }
 
     #[test]
     fn the_roughness_cap_follows_the_thinner_film() {

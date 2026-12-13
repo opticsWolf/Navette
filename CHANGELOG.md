@@ -33,6 +33,16 @@ All notable changes to Navette are recorded here. Work items reference
   Opposite signs on Stokes and diattenuation curves no longer cancel
   when computing the scale.
 
+### Performance
+
+- Synthesis reuses wavelength indices and reciprocals across angles, and
+  the solver sizes parallel tasks by grid size and layer count. On the
+  Windows synthesis benchmark, median `simulate` time fell from 155.76
+  to 130.48 µs at one thread (16.2%), 48.21 to 45.91 µs at eight (4.8%),
+  and 37.67 to 33.89 µs at sixteen (10.0%). At the default 32 threads,
+  the median was 41.63 → 41.28 µs, within the observed timing spread.
+  The merit and needle fingerprints match the previous build.
+
 ## [0.11.0] - native A4 material bounds, gradient interlayers, absolute tolerances, best-design retention
 
 0.11.0 was never published on its own, so this release carries everything

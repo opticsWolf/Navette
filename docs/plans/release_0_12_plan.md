@@ -1,7 +1,7 @@
 # Release 0.12 plan
 
-Status: items 1 and 2 and color additions 1–4 are implemented on
-`dev_0_12`. Item 4's rebench and docs pass are done (see §4); the release
+Status: items 1–5 are implemented on `dev_0_12`, including color additions
+1–4, the rebench and docs pass, and the simulate speed-ups. The release
 ritual is still pending.
 Base: `main` at 0.11.0 (`3b27941`).
 
@@ -11,6 +11,7 @@ Scope:
 2. Issue #4: accept cos θ near grazing incidence. Additive.
 3. New color targets: distances that ignore lightness, and a white-point reference. Additive.
 4. Before the release: rebench and a docs pass.
+5. Improve simulate throughput while preserving bit-exact results.
 
 ## 1. Issue #5 Phase 2: normalization (breaking)
 
@@ -113,12 +114,38 @@ interact with item 1.
   battery, fingerprints, check PyPI and crates.io for the number before
   tagging.
 
+## 5. Simulate performance
+
+Synthesis materializes wavelength-major indices and reciprocals once per
+sweep. The simulator and standalone solver size Rayon tasks by points ×
+layers and use the enclosing pool when called from a worker. Lossless
+square root and exponential paths preserve signed zeros. LM reads the
+layer count directly when sizing its pool.
+
+The table gives median `simulate` latencies in µs across six interleaved
+Windows `bench_eval` rounds against `07ca063`.
+
+| Rayon threads | Before | After | Change |
+| ---: | ---: | ---: | ---: |
+| 1 | 155.76 | 130.48 | −16.2% |
+| 8 | 48.21 | 45.91 | −4.8% |
+| 16 | 37.67 | 33.89 | −10.0% |
+| 32 (default) | 41.63 | 41.28 | −0.9% |
+
+The default-pool medians were within the timing spread, and sixteen
+threads still gave the lowest latency on this fixture. A two-iteration
+thickness refinement ranged from 5.7% faster at one thread to 2.4% slower
+at the default count. All 120 timing processes matched the merit
+fingerprint `46dc154d6946ee40`. The Windows needle pin, differential
+tests, and full verification battery passed.
+
 ## Order
 
 1. #5 Phase 2 (breaking, needs the longest soak).
 2. #4.
 3. Color items 1-4.
-4. Rebench, docs, 0.12.0 release.
+4. Rebench and docs.
+5. Simulate speed-ups, then the 0.12.0 release.
 
 ## Open decisions
 

@@ -29,6 +29,7 @@ use crate::smatrix::needle_operator::{
     cascade_step, partition_blocks, spacer_tau, star_real, thickness_slopes_ddz,
     thickness_slopes4_ddz,
 };
+use crate::smatrix::solver::{collect_solve_points, with_solve_grid};
 use crate::smatrix::synthesis::config::ThinLayerPolicy;
 use crate::smatrix::synthesis::context::DesignContext;
 use crate::smatrix::synthesis::environments::CompiledEnvironments;
@@ -123,7 +124,7 @@ impl SmatrixContext {
     /// divides by a vanishing `Re(y_exit)` (T_b = 84 from bare Ag at
     /// 400 nm), and `R_b` and the back phases are referenced to a wave
     /// that cannot reach the stack.
-    fn check_back_exit(&self, sa: &SolverArrays, nl: usize) -> Result<(), String> {
+    fn check_back_exit(&self, sa: &SolverArrays<Complex64>, nl: usize) -> Result<(), String> {
         let Some((lo, hi)) = self.spec.back_demand_span() else {
             return Ok(());
         };
@@ -132,7 +133,7 @@ impl SmatrixContext {
             if lam < lo || lam > hi {
                 continue;
             }
-            let k = sa.n_stack_cache[w * nl * 2 + exit * 2 + 1].abs();
+            let k = sa.n_stack_cache[w * nl + exit].im.abs();
             if k > BACK_EXIT_MAX_K {
                 return Err(format!(
                     "back-incidence demand: the exit medium absorbs at {lam} nm \
@@ -207,7 +208,7 @@ impl SmatrixContext {
             None => self.spec.uses_phase(),
             Some(e) => self.spec.uses_phase_in(e),
         };
-        let sa: SolverArrays = stack.solver_arrays();
+        let sa = stack.synthesis_solver_arrays();
         let nl = sa.n_layers as usize;
         if nl < 2 {
             return Err("degenerate stack".into());
@@ -265,67 +266,67 @@ impl SmatrixContext {
         // Back channels (and with them every front amplitude slot) only
         // when the spec reads a back curve.
         let with_back = n_par > 0 && need.any_back();
-        let swept: Vec<(Pt, Vec<f64>)> = (0..na * nw)
-            .into_par_iter()
-            .map(|k| {
-                let a = k / nw;
-                let w = k % nw;
-                let lam = self.wavls[w];
-                let base = w * nl * 2;
-                let n_slice: Vec<Complex64> = (0..nl)
-                    .map(|l| {
-                        Complex64::new(
-                            sa.n_stack_cache[base + l * 2],
-                            sa.n_stack_cache[base + l * 2 + 1],
-                        )
-                    })
-                    .collect();
-                let inv_n_slice: Vec<Complex64> = n_slice.iter().map(|&n| 1.0 / n).collect();
-                let nsin_fi = n_slice[0] * Complex64::new(self.sin_theta[a], 0.0);
-                let (s_res, p_res) = match &partition {
-                    None => solve_coherent_block_fields_dual(
-                        start,
-                        end,
-                        &n_slice,
-                        &inv_n_slice,
-                        &sa.thicknesses,
-                        &sa.rough_vals,
-                        &sa.rough_types,
-                        lam,
-                        nsin_fi,
-                    ),
-                    Some((blocks, spacers)) => solve_cascade_dual(
-                        blocks,
-                        spacers,
-                        &n_slice,
-                        &inv_n_slice,
-                        &sa,
-                        lam,
-                        nsin_fi,
-                    ),
-                };
-                let pt = Pt { s: s_res, p: p_res };
-                // Thickness deposits, when asked for. Nothing above this line
-                // is touched by the request: the values are the same solver
-                // call either way, and the fingerprint says so.
+        // The indices and their reciprocals depend only on wavelength.
+        // Keep the 1.0 / n expression from the point kernel for bit parity.
+        let inv_n_cache: Vec<_> = sa.n_stack_cache.iter().map(|&n| 1.0 / n).collect();
+        let point = |k| {
+            let a = k / nw;
+            let w = k % nw;
+            let lam = self.wavls[w];
+            let span = w * nl..(w + 1) * nl;
+            let n_slice = &sa.n_stack_cache[span.clone()];
+            let inv_n_slice = &inv_n_cache[span];
+            let nsin_fi = n_slice[0] * Complex64::new(self.sin_theta[a], 0.0);
+            let (s_res, p_res) = match &partition {
+                None => solve_coherent_block_fields_dual(
+                    start,
+                    end,
+                    n_slice,
+                    inv_n_slice,
+                    &sa.thicknesses,
+                    &sa.rough_vals,
+                    &sa.rough_types,
+                    lam,
+                    nsin_fi,
+                ),
+                Some((blocks, spacers)) => {
+                    solve_cascade_dual(blocks, spacers, n_slice, inv_n_slice, &sa, lam, nsin_fi)
+                }
+            };
+            (Pt { s: s_res, p: p_res }, n_slice, lam, nsin_fi)
+        };
+        let (pts, deposits) = if n_par == 0 {
+            let pts = collect_solve_points(na * nw, nl, |k| point(k).0);
+            (pts, None)
+        } else {
+            // Both paths use the same point kernel. Only analytic thickness
+            // refinement needs the separate deposit rows.
+            let point_with_deposits = |k| {
+                let (pt, n_slice, lam, nsin_fi) = point(k);
                 let dep = match &partition {
-                    _ if n_par == 0 => Vec::new(),
                     None => deposit_row(
-                        &n_slice, &sa, start, end, lam, nsin_fi, par_films, n_par, with_phase,
+                        n_slice, &sa, start, end, lam, nsin_fi, par_films, n_par, with_phase,
                         with_back,
                     ),
                     Some((blocks, spacers)) => deposit_row_cascade(
-                        &n_slice, &sa, blocks, spacers, lam, nsin_fi, par_films, n_par, with_back,
+                        n_slice, &sa, blocks, spacers, lam, nsin_fi, par_films, n_par, with_back,
                     ),
                 };
                 (pt, dep)
-            })
-            .collect();
-        let (pts, rows): (Vec<Pt>, Vec<Vec<f64>>) = swept.into_iter().unzip();
-        let deposits = if n_par == 0 {
-            None
-        } else {
-            Some(CurveDeposits::from_point_rows(rows, n_par)?)
+            };
+            let (pts, rows): (Vec<_>, Vec<_>) = with_solve_grid(
+                na * nw,
+                nl,
+                || (0..na * nw).map(point_with_deposits).unzip(),
+                |min_len| {
+                    (0..na * nw)
+                        .into_par_iter()
+                        .with_min_len(min_len)
+                        .map(point_with_deposits)
+                        .unzip()
+                },
+            );
+            (pts, Some(CurveDeposits::from_point_rows(rows, n_par)?))
         };
 
         // Intensity of one curve at one point. Front: `.4` = |r_f|², `.6` =
@@ -366,18 +367,9 @@ impl SmatrixContext {
                 _ => unreachable!("complex rows exist for s/p R/T/RB/TB only"),
             }
         }
-        let row = |id: CurveId| -> Arc<[f64]> {
-            pts.iter()
-                .map(|p| intensity(id, p))
-                .collect::<Vec<f64>>()
-                .into()
-        };
-        let crow = |id: CurveId| -> Arc<[Complex64]> {
-            pts.iter()
-                .map(|p| amplitude(id, p))
-                .collect::<Vec<Complex64>>()
-                .into()
-        };
+        let row = |id: CurveId| -> Arc<[f64]> { pts.iter().map(|p| intensity(id, p)).collect() };
+        let crow =
+            |id: CurveId| -> Arc<[Complex64]> { pts.iter().map(|p| amplitude(id, p)).collect() };
 
         // The four front s/p rows always (every caller reads them); the
         // rest only when the spec reads them.
@@ -433,15 +425,11 @@ impl SmatrixContext {
         let (total_d, n_front_re, n_back_re) = if self.spec.uses_differential() {
             let total_d: f64 = sa.thicknesses[1..nl - 1].iter().sum();
             // Layer 0's real index per wavelength (front reference)...
-            let n_front_re: Arc<[f64]> = (0..nw)
-                .map(|w| sa.n_stack_cache[w * nl * 2])
-                .collect::<Vec<f64>>()
-                .into();
+            let n_front_re: Arc<[f64]> = (0..nw).map(|w| sa.n_stack_cache[w * nl].re).collect();
             // ...and the substrate's (exit reference; unused front-only).
             let n_back_re: Arc<[f64]> = (0..nw)
-                .map(|w| sa.n_stack_cache[w * nl * 2 + (nl - 1) * 2])
-                .collect::<Vec<f64>>()
-                .into();
+                .map(|w| sa.n_stack_cache[w * nl + nl - 1].re)
+                .collect();
             (total_d, n_front_re, n_back_re)
         } else {
             (0.0, Arc::from([1.0_f64]), Arc::from([1.0_f64]))
@@ -454,9 +442,8 @@ impl SmatrixContext {
                     .sin_theta
                     .iter()
                     .map(|&s| Radians::from_checked_sin(s))
-                    .collect::<Vec<Radians>>()
-                    .into(),
-                wavelengths: self.wavls.clone().into(),
+                    .collect(),
+                wavelengths: self.wavls.as_slice().into(),
                 total_d,
                 n_front_re,
                 n_back_re,
@@ -483,7 +470,7 @@ fn solve_cascade_dual(
     spacers: &[Option<usize>],
     n_slice: &[Complex64],
     inv_n_slice: &[Complex64],
-    sa: &SolverArrays,
+    sa: &SolverArrays<Complex64>,
     lam: f64,
     nsin_fi: Complex64,
 ) -> (BlockResult, BlockResult) {
@@ -539,7 +526,7 @@ fn solve_cascade_dual(
 #[allow(clippy::too_many_arguments)]
 fn deposit_row(
     n_slice: &[Complex64],
-    sa: &SolverArrays,
+    sa: &SolverArrays<impl Sized>,
     start: usize,
     end: usize,
     lam: f64,
@@ -621,7 +608,7 @@ fn deposit_row(
 #[allow(clippy::too_many_arguments)]
 fn deposit_row_cascade(
     n_slice: &[Complex64],
-    sa: &SolverArrays,
+    sa: &SolverArrays<Complex64>,
     blocks: &[(usize, usize)],
     spacers: &[Option<usize>],
     lam: f64,
@@ -1021,7 +1008,7 @@ impl SmatrixContext {
             self.lm.jacobian == JacobianMode::Fd || multi || self.spec.sensitivity_incomplete();
         let work = self.sin_theta.len()
             * self.wavls.len()
-            * stack.solver_arrays().n_layers as usize
+            * stack.total_layer_count()
             * if differenced { params.len().max(1) } else { 1 }
             * self.envs.as_ref().map_or(1, |e| e.names().len());
         let res = in_lm_pool(work, || match self.lm.jacobian {

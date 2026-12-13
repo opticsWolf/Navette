@@ -2339,10 +2339,26 @@ impl DesignStack {
     /// Materialize flat solver arrays in the layouts consumed by
     /// `core_engine` / `needle_engine`.
     pub fn solver_arrays(&self) -> SolverArrays {
+        self.materialize_solver_arrays(2, |cache, i, n| {
+            cache[2 * i] = n.re;
+            cache[2 * i + 1] = n.im;
+        })
+    }
+
+    /// Keep the wavelength-major indices complex for native synthesis.
+    pub(crate) fn synthesis_solver_arrays(&self) -> SolverArrays<Complex64> {
+        self.materialize_solver_arrays(1, |cache, i, n| cache[i] = n)
+    }
+
+    fn materialize_solver_arrays<T: Copy + Default>(
+        &self,
+        index_stride: usize,
+        write_index: impl Fn(&mut [T], usize, Complex64),
+    ) -> SolverArrays<T> {
         let n_layers = self.total_layer_count();
         let nw = self.num_wavs;
 
-        let mut n_stack_cache = vec![0.0f64; nw * n_layers * 2];
+        let mut n_stack_cache = vec![T::default(); nw * n_layers * index_stride];
         let mut thicknesses = vec![0.0f64; n_layers];
         let mut incoherent_flags = vec![0i32; n_layers];
         let mut rough_types = vec![0i32; n_layers];
@@ -2357,10 +2373,8 @@ impl DesignStack {
             incoherent_flags[slot] = i32::from(!layer.coherent);
             rough_types[slot] = layer.rough_type;
             rough_vals[slot] = layer.rough_val;
-            for w in 0..nw {
-                let base = w * n_layers * 2 + slot * 2;
-                n_stack_cache[base] = layer.nk[w].re;
-                n_stack_cache[base + 1] = layer.nk[w].im;
+            for (w, &n) in layer.nk[..nw].iter().enumerate() {
+                write_index(&mut n_stack_cache, w * n_layers + slot, n);
             }
         }
 
@@ -2595,9 +2609,9 @@ pub(crate) fn refresh_count() -> usize {
 
 /// Flat solver input arrays (mirrors loom_structure.SolverArrays).
 #[derive(Clone, Debug)]
-pub struct SolverArrays {
-    /// Wav-major, re/im interleaved: base = w * n_layers * 2.
-    pub n_stack_cache: Vec<f64>,
+pub struct SolverArrays<T = f64> {
+    /// Wavelength-major indices. The default f64 layout interleaves re/im.
+    pub n_stack_cache: Vec<T>,
     /// Per-layer thickness (nm), including ambient + substrate.
     pub thicknesses: Vec<f64>,
     /// 1 = incoherent spacer, 0 = coherent.

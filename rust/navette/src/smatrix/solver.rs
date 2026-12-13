@@ -33,6 +33,54 @@ use super::optics_core::{
 /// divisions; the map is elementwise either way, so the two agree bit for bit.
 const RECIP_PAR_THRESHOLD: usize = 4096;
 
+/// Run a point sweep with enough layer work per task to amortize dispatch.
+/// A caller already in Rayon keeps its pool, including when parallelizing
+/// over independent stacks. Both branches traverse the same indexed grid.
+pub(crate) fn with_solve_grid<R: Send>(
+    points: usize,
+    layers: usize,
+    serial: impl FnOnce() -> R,
+    parallel: impl FnOnce(usize) -> R + Send,
+) -> R {
+    const SERIAL_WORK: usize = 512;
+    const WORK_PER_TASK: usize = 96;
+
+    let work = points.saturating_mul(layers);
+    if work < SERIAL_WORK || points <= 1 {
+        return serial();
+    }
+    let threads = rayon::current_num_threads();
+    if threads == 1 {
+        return serial();
+    }
+    // Keep at least two batches per worker when the grid can supply them.
+    // A hard work floor can leave half of a wide pool stealing from too
+    // few batches, which is slower than finer splitting on small grids.
+    let min_len = WORK_PER_TASK
+        .div_ceil(layers)
+        .min((points / threads / 2).max(1));
+    parallel(min_len)
+}
+
+pub(crate) fn collect_solve_points<T: Send>(
+    points: usize,
+    layers: usize,
+    point: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    with_solve_grid(
+        points,
+        layers,
+        || (0..points).map(&point).collect(),
+        |min_len| {
+            (0..points)
+                .into_par_iter()
+                .with_min_len(min_len)
+                .map(&point)
+                .collect()
+        },
+    )
+}
+
 /// Configured solver: validated inputs + precomputed index caches.
 /// `indices_layer_major` is `(n_layers, n_wavs)` row-major complex.
 pub struct Solver {
@@ -688,46 +736,43 @@ impl Solver {
         let want_phi_ts = requested & (REQ_PHI_TS | REQ_DISP_T_S) != 0;
         let want_phi_tp = requested & (REQ_PHI_TP | REQ_DISP_T_P) != 0;
 
-        let states: Vec<OpticalState> = (0..total_points)
-            .into_par_iter()
-            .map(|k| {
-                let a = k / num_wavs;
-                let w = k % num_wavs;
-                match level {
-                    Level::Intensities => solve_point_intensity_with_cos(
-                        idx_n,
-                        self.wavls[w],
-                        self.sin_theta[a],
-                        self.cos_theta.as_ref().map(|cos| cos[a]),
-                        self.layer_n(w),
-                        self.layer_inv_n(w),
-                        &self.thicknesses,
-                        &self.incoherent_flags,
-                        &self.rough_types,
-                        &self.rough_vals,
-                        self.coherence_mode,
-                        need_s,
-                        need_p,
-                    ),
-                    Level::ComplexAmps | Level::Cross => solve_point_with_cos(
-                        idx_n,
-                        self.wavls[w],
-                        self.sin_theta[a],
-                        self.cos_theta.as_ref().map(|cos| cos[a]),
-                        self.layer_n(w),
-                        self.layer_inv_n(w),
-                        &self.thicknesses,
-                        &self.incoherent_flags,
-                        &self.rough_types,
-                        &self.rough_vals,
-                        self.coherence_mode,
-                        need_s,
-                        need_p,
-                        need_cross,
-                    ),
-                }
-            })
-            .collect();
+        let states = collect_solve_points(total_points, self.n_layers, |k| {
+            let a = k / num_wavs;
+            let w = k % num_wavs;
+            match level {
+                Level::Intensities => solve_point_intensity_with_cos(
+                    idx_n,
+                    self.wavls[w],
+                    self.sin_theta[a],
+                    self.cos_theta.as_ref().map(|cos| cos[a]),
+                    self.layer_n(w),
+                    self.layer_inv_n(w),
+                    &self.thicknesses,
+                    &self.incoherent_flags,
+                    &self.rough_types,
+                    &self.rough_vals,
+                    self.coherence_mode,
+                    need_s,
+                    need_p,
+                ),
+                Level::ComplexAmps | Level::Cross => solve_point_with_cos(
+                    idx_n,
+                    self.wavls[w],
+                    self.sin_theta[a],
+                    self.cos_theta.as_ref().map(|cos| cos[a]),
+                    self.layer_n(w),
+                    self.layer_inv_n(w),
+                    &self.thicknesses,
+                    &self.incoherent_flags,
+                    &self.rough_types,
+                    &self.rough_vals,
+                    self.coherence_mode,
+                    need_s,
+                    need_p,
+                    need_cross,
+                ),
+            }
+        });
 
         macro_rules! f64buf {
             ($name:ident, $cond:expr) => {
@@ -3008,6 +3053,19 @@ pub fn field_prof(
 mod tests {
     use super::super::core_engine::{REQ_R_AVG, REQ_RS, REQ_T_AVG};
     use super::*;
+
+    #[test]
+    fn solve_grid_is_ordered_and_keeps_an_enclosing_rayon_pool() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let points = 137;
+        let got = pool
+            .install(|| collect_solve_points(points, 24, |i| (i, rayon::current_num_threads())));
+        assert_eq!(got, (0..points).map(|i| (i, 2)).collect::<Vec<_>>());
+        with_solve_grid(8, 2, || (), |_| panic!("tiny sweep must stay serial"));
+    }
 
     /// (n_layers, n_wavs) row-major complex indices.
     fn ambient_substrate(n_amb: f64, n_sub: f64, nw: usize) -> Vec<Complex64> {
