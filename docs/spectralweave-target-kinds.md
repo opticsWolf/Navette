@@ -109,18 +109,27 @@ With the default `auto`, `tolerances=0.005` gives a raw window of ±0.005
 at R = 0, 1e-15, 0.0045 or 0.5, and at every point of
 `[0, 0, 0.0045, 0.0045, 0.0045]`. Strictly positive high-dynamic-range
 curves still use log. Set `normalization_mode="linear"` to retain relative
-weighting for a non-negative curve. At R = 0.0045 this gives a raw window
-of ±2.25e-5.
+weighting for a non-negative curve above the `1e-12` floor. At R = 0.0045
+this gives a raw window of ±2.25e-5.
 
-Relative linear normalization requires a mean magnitude of at least
-`1e-12`, whether explicitly requested or selected by `auto` for a
-label outside R/T/A/RB/TB/AB. This floor rejects numerical noise while
-allowing optical levels such as `1e-4` stopbands. Use `absolute` for
-curves below the floor, including all-zero Stokes or diattenuation
-targets. Explicit `linear` on R/T/A/RB/TB/AB issues a `UserWarning` on both build paths
-when the factor exceeds 20 (mean magnitude below 0.05).
-`build_merit_spec()` skips this warning for `phase=True` demands
-because compilation drops their factor. Both paths reject unknown modes.
+Relative linear normalization refuses a mean magnitude below `1e-12`,
+whether it was requested explicitly or selected by `auto` for a label
+outside R/T/A/RB/TB/AB, and the error names `"absolute"`. The floor
+rejects numerical noise while allowing optical levels such as `1e-4`
+stopbands; all-zero Stokes and diattenuation curves sit below it and must
+use `absolute`. Above the floor, explicit `linear` on R/T/A/RB/TB/AB
+issues a `UserWarning` on both build paths when the factor exceeds 20
+(mean magnitude below 0.05). `build_merit_spec()` skips this warning for
+`phase=True` demands because compilation drops their factor. Both paths
+reject unknown modes.
+
+Migrating from 0.11: `auto`'s linear fallback for R/T/A/RB/TB/AB used to
+be relative, so a target that relied on that weighting must now name
+`normalization_mode="linear"`. Targets that already asked for `absolute`
+are unchanged, because raw scaling is now `auto`'s answer for those
+labels. Relative linear also scales by the mean **absolute** value, so a
+signed curve (S1–S3, diattenuation) whose branches cancelled now gets a
+larger scale.
 
 The same triple
 (normalized, nf, floored tolerances) feeds `calculate_merit`, `MeritSpec`

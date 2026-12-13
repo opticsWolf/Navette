@@ -1,7 +1,8 @@
 # Release 0.12 plan
 
 Status: items 1 and 2 and color additions 1–4 are implemented on
-`dev_0_12`. Item 4 (release verification and docs pass) is pending.
+`dev_0_12`. Item 4's rebench and docs pass are done (see §4); the release
+ritual is still pending.
 Base: `main` at 0.11.0 (`3b27941`).
 
 Scope:
@@ -90,11 +91,27 @@ interact with item 1.
 
 ## 4. Before the release
 
-- Rebench the open ~5 % simulate slowdown from 0.10 to 0.11; bisect if it persists.
-- Docs pass: quick reference, architecture, synthesis pipeline guide, replace the stale
-  `docs/materials-dispersion-usage.md`.
-- Usual release ritual: seven version sites, verification battery, fingerprints,
-  check PyPI and crates.io for the number before tagging.
+- **Done — rebench.** Measured in `D:\navette_rebench\REPORT.md`. The ~5 % had
+  no committed benchmark behind it and does not reproduce: 0.11 vs 0.10 is
+  +1.92 % paired median in the default-thread sample and +0.16 % at one
+  thread, and even that paired ratio ranges −2.51 % to +6.37 % over the 24
+  quiet-host rounds (`REPORT.md` §4.1). Current `dev_0_12` is +0.67 %
+  paired vs 0.10 and −1 % vs 0.11, so the 0.12 work added no step. The bench
+  fingerprint `46dc154d6946ee40` and all 244 residuals are identical at
+  0.10, 0.11 and head. The reproducible part is a ~2 % parallel-path gap;
+  its attribution to `300c170` (gradient interlayers) is a hypothesis, not
+  proven — that commit changes no simulate source and the step is absent at
+  one thread.
+- **Done — docs pass.** README (normalization and its migration, color
+  targets, the incidence cosine), `docs/spectralweave-target-kinds.md`
+  (normalization floor/refusal and the 0.11 migration),
+  `docs/materials-dispersion-usage.md` rewritten against
+  `navette.materials` with runnable examples, and a historical banner on
+  `docs/materials-architecture.md`. The target matrix and the site snippet
+  were re-checked against the built extension.
+- **Pending — usual release ritual:** seven version sites, verification
+  battery, fingerprints, check PyPI and crates.io for the number before
+  tagging.
 
 ## Order
 
