@@ -42,6 +42,24 @@ pub(crate) enum ThicknessParam {
 }
 
 impl ThicknessParam {
+    /// Does applying this parameter write film thicknesses and nothing else?
+    ///
+    /// The LM's solver cache ([`CachedSolverBase`]) is built once per
+    /// refinement and holds everything that is NOT a thickness: the
+    /// per-wavelength indices and their reciprocals, the coherence flags,
+    /// the roughness models and raw amplitudes, the roughness cap and the
+    /// layer count. It is sound only while every parameter is geometric.
+    /// A parameter that moves an index (a dispersion coefficient, a
+    /// gradient's endpoint, a mixing fraction), a roughness amplitude or
+    /// the layer count must answer `false`; the refinement then falls back
+    /// to rebuilding the stack on every evaluation. The match is exhaustive
+    /// on purpose: a new variant does not compile until it decides.
+    pub(crate) fn writes_only_thickness(&self) -> bool {
+        match self {
+            ThicknessParam::Row(_) | ThicknessParam::Span { .. } => true,
+        }
+    }
+
     /// The parameter's starting value: the row's thickness, or the span
     /// total D0 the fractions were frozen at.
     pub(crate) fn value0(&self, stack: &DesignStack) -> f64 {
@@ -215,6 +233,12 @@ impl ThicknessJacobian {
         params: Vec<ThicknessParam>,
         n_wav: usize,
     ) -> Self {
+        // The deposits are thickness slopes; a parameter that is not a
+        // thickness has no column here, and the shared cache would be stale.
+        assert!(
+            params.iter().all(ThicknessParam::writes_only_thickness),
+            "ThicknessJacobian: every parameter must be a thickness"
+        );
         let mut flat_rows = Vec::new();
         for p in &params {
             match p {

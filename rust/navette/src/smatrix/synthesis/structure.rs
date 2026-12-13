@@ -2662,6 +2662,43 @@ pub(crate) struct CachedSolverBase {
     pub n_layers: usize,
 }
 
+impl CachedSolverBase {
+    /// Name the first thickness-invariant field in which `self` differs,
+    /// bit for bit, from a fresh build of `stack`, or `None` if all agree.
+    ///
+    /// The LM's guard: after a parameter vector is applied, the cache must
+    /// still describe the stack in everything but the thicknesses. A name
+    /// here means something other than a thickness moved mid-solve: an
+    /// index, a coherence flag, a roughness model or amplitude, the cap or
+    /// the layer count.
+    pub(crate) fn invariant_mismatch(&self, stack: &DesignStack) -> Option<&'static str> {
+        let fresh = stack.cached_solver_base();
+        let c_bits = |v: &[Complex64]| -> Vec<(u64, u64)> {
+            v.iter().map(|z| (z.re.to_bits(), z.im.to_bits())).collect()
+        };
+        let f_bits = |v: &[f64]| -> Vec<u64> { v.iter().map(|x| x.to_bits()).collect() };
+        if self.n_layers != fresh.n_layers {
+            Some("layer count")
+        } else if c_bits(&self.n_stack_cache) != c_bits(&fresh.n_stack_cache) {
+            Some("refractive indices")
+        } else if c_bits(&self.inv_n_cache) != c_bits(&fresh.inv_n_cache) {
+            Some("reciprocal indices")
+        } else if self.incoherent_flags != fresh.incoherent_flags {
+            Some("coherence flags")
+        } else if self.rough_types != fresh.rough_types {
+            Some("roughness models")
+        } else if f_bits(&self.raw_rough_vals) != f_bits(&fresh.raw_rough_vals) {
+            Some("roughness amplitudes")
+        } else if self.roughness_cap.to_bits() != fresh.roughness_cap.to_bits()
+            || self.has_roughness != fresh.has_roughness
+        {
+            Some("roughness cap")
+        } else {
+            None
+        }
+    }
+}
+
 /// Flat solver input arrays (mirrors loom_structure.SolverArrays).
 #[derive(Clone, Debug)]
 pub struct SolverArrays<T = f64> {

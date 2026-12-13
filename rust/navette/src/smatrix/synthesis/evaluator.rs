@@ -36,10 +36,9 @@ use crate::smatrix::synthesis::environments::CompiledEnvironments;
 use crate::smatrix::synthesis::merit::{CurveId, CurveSet, MeritSpec, Radians, SimCurves};
 use crate::smatrix::synthesis::structure::{CachedSolverBase, ClampReport, DesignStack};
 use crate::smatrix::synthesis::thickness_jacobian::{ALL_SLOTS, BACK_SLOT, CurveDeposits};
-#[cfg(feature = "ga-introspect")]
-use crate::smatrix::synthesis::thickness_refine::ThicknessParam;
 use crate::smatrix::synthesis::thickness_refine::{
-    ThicknessJacobian, apply_thickness_params, apply_thickness_params_slice, thickness_params,
+    ThicknessJacobian, ThicknessParam, apply_thickness_params, apply_thickness_params_slice,
+    thickness_params,
 };
 
 /// Largest exit-medium extinction coefficient a back-incidence demand
@@ -1106,12 +1105,26 @@ impl SmatrixContext {
         // discriminant cannot change between iterations, so the flat path
         // pays one bool per call and keeps its exact call sequence.
         let multi = self.envs.is_some();
-        let cached_base = if !multi {
+        // The solver cache is built once for the whole LM solve and holds
+        // everything that is not a thickness (see
+        // `ThicknessParam::writes_only_thickness`). It is used only when
+        // every parameter is a thickness; otherwise each evaluation
+        // rebuilds the stack, as before the cache existed.
+        let cacheable = params.iter().all(ThicknessParam::writes_only_thickness);
+        let cached_base = if !multi && cacheable {
             Some(Arc::new(stack.cached_solver_base()))
         } else {
             None
         };
-        let base_stack = if multi { Some(stack.clone()) } else { None };
+        let base_stack = if cached_base.is_none() {
+            Some(stack.clone())
+        } else {
+            None
+        };
+        // Debug builds re-check the cache against the stack the parameters
+        // describe, on every evaluation (the tests run in debug).
+        #[cfg(debug_assertions)]
+        let debug_stack = stack.clone();
         let spec = self.spec.clone();
         let ctx_self = self.clone();
         let params_owned = params.clone();
@@ -1121,7 +1134,28 @@ impl SmatrixContext {
             if let Some(ref base) = cached_for_res {
                 let mut thicknesses = base.base_thicknesses.clone();
                 apply_thickness_params_slice(&mut thicknesses, &params_owned, x)?;
+                #[cfg(debug_assertions)]
+                {
+                    let mut st = debug_stack.clone();
+                    apply_thickness_params(&mut st, &params_owned, x)?;
+                    if let Some(what) = base.invariant_mismatch(&st) {
+                        panic!("LM solver cache is stale: the {what} changed mid-solve");
+                    }
+                    let want = st.cached_solver_base().base_thicknesses;
+                    assert!(
+                        want.iter()
+                            .map(|d| d.to_bits())
+                            .eq(thicknesses.iter().map(|d| d.to_bits())),
+                        "LM solver cache: the thickness slice disagrees with the stack"
+                    );
+                }
                 let sim = ctx_self.simulate_cached(base, &thicknesses)?;
+                spec.residuals(&sim, out)
+                    .map_err(|c| format!("missing curve {c:?}"))
+            } else if !multi {
+                let mut st = base_stack.as_ref().expect("uncached base_stack").clone();
+                apply_thickness_params(&mut st, &params_owned, x)?;
+                let sim = ctx_self.simulate(&st)?;
                 spec.residuals(&sim, out)
                     .map_err(|c| format!("missing curve {c:?}"))
             } else {
@@ -1207,14 +1241,21 @@ impl SmatrixContext {
         // The pool is sized by the work one parallel call spreads: grid
         // points × solver layers, times the columns a differenced Jacobian
         // runs at once, times the environments a joint run simulates.
-        let differenced =
-            self.lm.jacobian == JacobianMode::Fd || multi || self.spec.sensitivity_incomplete();
+        let differenced = self.lm.jacobian == JacobianMode::Fd
+            || multi
+            || !cacheable
+            || self.spec.sensitivity_incomplete();
         let work = self.sin_theta.len()
             * self.wavls.len()
             * stack.total_layer_count()
             * if differenced { params.len().max(1) } else { 1 }
             * self.envs.as_ref().map_or(1, |e| e.names().len());
         let res = in_lm_pool(work, || match self.lm.jacobian {
+            // The analytic source knows thickness slopes only; a parameter
+            // that is not a thickness is differenced.
+            JacobianMode::Analytic if !cacheable => {
+                solve_least_squares(&residuals, None::<&NoJacobian>, &x0, &lb, &ub, &self.lm)
+            }
             JacobianMode::Analytic => {
                 let src = match cached_base {
                     Some(base) => ThicknessJacobian::with_cached_base(
@@ -1384,6 +1425,167 @@ mod tests {
             clamp_accumulator: ClampReport::default(),
             envs: None,
             thin_layer_policy: crate::smatrix::synthesis::config::ThinLayerPolicy::Remove,
+        }
+    }
+
+    /// The LM's solver cache against a rebuilt stack, bit for bit, on a
+    /// stack that exercises every cached field: dispersive and absorbing
+    /// indices (one metal-like), both roughness families with the cap
+    /// active on films the parameters squeeze thin, four angles with
+    /// different s and p demands, and complex transmission rows. Every
+    /// curve, back curve, complex row and the deposits must agree.
+    #[test]
+    fn cached_solver_base_is_bit_identical_to_a_rebuilt_stack() {
+        let nw = 9;
+        let wl: Vec<f64> = (0..nw).map(|i| 420.0 + 40.0 * i as f64).collect();
+        let disp = |a: f64, b: f64, k: f64| -> std::sync::Arc<[Complex64]> {
+            wl.iter()
+                .map(|&l| {
+                    let u = 1e3 / l;
+                    Complex64::new(a + b * u * u, k * u)
+                })
+                .collect::<Vec<_>>()
+                .into()
+        };
+        let mut films = Vec::new();
+        for i in 0..8 {
+            let mut f = LayerSpec::constant("F", 1.0, 0.0, 40.0 + 17.0 * i as f64, nw);
+            f.nk = if i % 2 == 0 {
+                disp(2.2, 0.03, 0.004)
+            } else {
+                disp(1.45, 0.004, 0.0)
+            };
+            if i == 3 {
+                f.nk = disp(0.2, 0.0, 3.1);
+                f.d_nm = 12.0;
+            }
+            f.rough_type = [0, 4, 5, 1][i % 4];
+            f.rough_val = if f.rough_type == 0 { 0.0 } else { 6.0 };
+            films.push(f);
+        }
+        let mut ambient = LayerSpec::constant("air", 1.0, 0.0, 0.0, nw);
+        ambient.optimize = false;
+        ambient.needle = false;
+        let mut substrate = LayerSpec::constant("sub", 1.52, 0.0, 0.0, nw);
+        substrate.nk = disp(1.50, 0.004, 0.0);
+        substrate.rough_type = 4;
+        substrate.rough_val = 3.0;
+        substrate.optimize = false;
+        substrate.needle = false;
+        let stack = DesignStack::with_films(ambient, substrate, films).unwrap();
+
+        let angles = [0.0, 25.0, 50.0, 70.0];
+        let mut spec = MeritSpec::new();
+        for (j, &a) in angles.iter().enumerate() {
+            for (curve, target, phase) in [
+                (CurveId::Rs, 0.02 + 0.01 * j as f64, false),
+                (CurveId::Rp, 0.10 - 0.02 * j as f64, false),
+                (CurveId::Ts, 0.0, true),
+                (CurveId::Tp, 0.9, false),
+            ] {
+                let k = spec.add_key(MeritKey {
+                    angle: deg(a),
+                    curve,
+                });
+                spec.add_target(MeritTarget {
+                    key_idx: k as u32,
+                    env_idx: 0,
+                    wavelengths: wl.clone().into(),
+                    kind: ConstraintKind::Exact,
+                    transform: if phase {
+                        SimTransform::Phase
+                    } else {
+                        SimTransform::Linear
+                    },
+                    norm_factor: 1.0,
+                    normalized_targets: vec![target; nw].into(),
+                    tolerances: vec![0.01; nw].into(),
+                    band: vec![].into(),
+                    phase,
+                    differential_passes: if phase { Some(1.0) } else { None },
+                    retardance: false,
+                    ratio: None,
+                    dispersion: None,
+                    stokes: None,
+                    point_weights: Vec::new().into(),
+                    integral: false,
+                    weight: 1.0,
+                    count_norm: None,
+                })
+                .unwrap();
+            }
+        }
+        let ctx = SmatrixContext {
+            wavls: wl.clone(),
+            sin_theta: angles.iter().map(|&a| deg(a).sin()).collect(),
+            spec,
+            clamp_min_nm: 0.0,
+            clamp_max_nm: 1000.0,
+            lm: LmConfig::default(),
+            clamp_accumulator: ClampReport::default(),
+            envs: None,
+            thin_layer_policy: crate::smatrix::synthesis::config::ThinLayerPolicy::Remove,
+        };
+
+        let params = thickness_params(&stack);
+        assert!(params.iter().all(ThicknessParam::writes_only_thickness));
+        let base = stack.cached_solver_base();
+        let rows: Vec<usize> = (0..stack.films().len()).collect();
+        let x0: Vec<f64> = params.iter().map(|p| p.value0(&stack)).collect();
+        // The start, a uniform stretch, and a vector that squeezes some
+        // films below the roughness cap (and one to zero).
+        let squeeze: Vec<f64> = x0
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| {
+                if i % 3 == 0 {
+                    [0.0, 0.4, 1.5][(i / 3) % 3]
+                } else {
+                    d * 0.7
+                }
+            })
+            .collect();
+        let stretch: Vec<f64> = x0.iter().map(|&d| d * 1.13).collect();
+
+        fn bits_f(a: &Option<std::sync::Arc<[f64]>>) -> Option<Vec<u64>> {
+            a.as_ref().map(|v| v.iter().map(|x| x.to_bits()).collect())
+        }
+        fn bits_c(a: &Option<std::sync::Arc<[Complex64]>>) -> Option<Vec<(u64, u64)>> {
+            a.as_ref()
+                .map(|v| v.iter().map(|z| (z.re.to_bits(), z.im.to_bits())).collect())
+        }
+        for x in [&x0, &stretch, &squeeze] {
+            let mut st = stack.clone();
+            apply_thickness_params(&mut st, &params, x).unwrap();
+            assert_eq!(base.invariant_mismatch(&st), None);
+            let mut d = base.base_thicknesses.clone();
+            apply_thickness_params_slice(&mut d, &params, x).unwrap();
+
+            let want = ctx.simulate(&st).unwrap();
+            let got = ctx.simulate_cached(&base, &d).unwrap();
+            assert_eq!(want.total_d.to_bits(), got.total_d.to_bits());
+            for k in 0..9 {
+                assert_eq!(bits_f(&want.curves[k]), bits_f(&got.curves[k]), "curve {k}");
+            }
+            for k in 0..6 {
+                assert_eq!(bits_f(&want.back[k]), bits_f(&got.back[k]), "back {k}");
+                assert_eq!(bits_c(&want.cplx[k]), bits_c(&got.cplx[k]), "cplx {k}");
+            }
+            for k in 0..4 {
+                assert_eq!(bits_c(&want.cplx_back[k]), bits_c(&got.cplx_back[k]));
+            }
+            assert!(want.curves[1].is_some() && want.cplx[3].is_some());
+
+            let (ws, wd) = ctx.simulate_with_deposits(&st, &rows).unwrap();
+            let (gs, gd) = ctx.simulate_with_deposits_cached(&base, &d, &rows).unwrap();
+            for k in 0..9 {
+                assert_eq!(
+                    bits_f(&ws.curves[k]),
+                    bits_f(&gs.curves[k]),
+                    "dep curve {k}"
+                );
+            }
+            assert_eq!(format!("{wd:?}"), format!("{gd:?}"), "deposits");
         }
     }
 
