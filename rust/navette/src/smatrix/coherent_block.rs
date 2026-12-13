@@ -64,7 +64,7 @@ fn solve_pol_specialized<const IS_S: bool>(
         if S {
             n * cos
         } else {
-            let c = if cos.norm() < EPS_COS {
+            let c = if cos.re.abs() < EPS_COS && cos.im.abs() < EPS_COS && cos.norm() < EPS_COS {
                 Complex64::new(EPS_COS, 0.0)
             } else {
                 cos
@@ -352,7 +352,7 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
         if is_s {
             n * cos
         } else {
-            let c = if cos.norm() < EPS_COS {
+            let c = if cos.re.abs() < EPS_COS && cos.im.abs() < EPS_COS && cos.norm() < EPS_COS {
                 Complex64::new(EPS_COS, 0.0)
             } else {
                 cos
@@ -383,26 +383,23 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
         let yp_next = admittance(false, n_next, cos_next);
 
         // Shared roughness factors (polarization-independent).
-        // (rough_r12, rough_r21, rough_t) multipliers applied below.
-        let (rg_r12, rg_r21, rg_t): (Complex64, Complex64, Complex64) = if rtype == 0 {
-            (
-                Complex64::new(1.0, 0.0),
-                Complex64::new(1.0, 0.0),
-                Complex64::new(1.0, 0.0),
-            )
+        // `None` means smooth interface (rtype == 0): skip the 8 redundant
+        // complex multiplies by (1, 0), matching `solve_pol_specialized`.
+        let rough: Option<(Complex64, Complex64, Complex64)> = if rtype == 0 {
+            None
         } else if rtype == 5 {
             let kz1 = two_pi_lam * n_curr * cos_curr;
             let kz2 = two_pi_lam * n_next * cos_next;
             // Névot-Croce — shared factors, see `optics_core`. R1.1.
             let (f, ga) = nevot_croce_factors(kz1, kz2, sigma);
-            (f, f, ga)
+            Some((f, f, ga))
         } else {
             let kz1 = two_pi_lam * n_curr * cos_curr;
             let kz2 = two_pi_lam * n_next * cos_next;
             let al = w_function_inner(2.0 * kz1 * sigma, rtype);
             let be = w_function_inner(2.0 * kz2 * sigma, rtype);
             let ga = w_function_inner((kz1 - kz2) * sigma, rtype);
-            (al, be, ga)
+            Some((al, be, ga))
         };
 
         // Shared propagation phase for the next layer.
@@ -430,10 +427,16 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
                 den
             };
             let inv = den_safe.recip();
-            let r12 = (ys_curr - ys_next) * inv * rg_r12;
-            let r21 = -((ys_curr - ys_next) * inv) * rg_r21;
-            let t12 = ys_curr * 2.0 * inv * rg_t;
-            let t21 = ys_next * 2.0 * inv * rg_t;
+            let r12_0 = (ys_curr - ys_next) * inv;
+            let r21_0 = -r12_0;
+            let t12_0 = ys_curr * 2.0 * inv;
+            let t21_0 = ys_next * 2.0 * inv;
+            let (r12, r21, t12, t21) = match rough {
+                None => (r12_0, r21_0, t12_0, t21_0),
+                Some((rg_r12, rg_r21, rg_t)) => {
+                    (r12_0 * rg_r12, r21_0 * rg_r21, t12_0 * rg_t, t21_0 * rg_t)
+                }
+            };
             let (a, b, c, d) =
                 redheffer_product_complex_field_inner(s_rf, s_tb, s_tf, s_rb, r12, t21, t12, r21);
             s_rf = a;
@@ -455,10 +458,16 @@ pub(crate) fn solve_coherent_block_fields_dual_with_cos(
                 den
             };
             let inv = den_safe.recip();
-            let r12 = (yp_curr - yp_next) * inv * rg_r12;
-            let r21 = -((yp_curr - yp_next) * inv) * rg_r21;
-            let t12 = yp_curr * 2.0 * inv * rg_t;
-            let t21 = yp_next * 2.0 * inv * rg_t;
+            let r12_0 = (yp_curr - yp_next) * inv;
+            let r21_0 = -r12_0;
+            let t12_0 = yp_curr * 2.0 * inv;
+            let t21_0 = yp_next * 2.0 * inv;
+            let (r12, r21, t12, t21) = match rough {
+                None => (r12_0, r21_0, t12_0, t21_0),
+                Some((rg_r12, rg_r21, rg_t)) => {
+                    (r12_0 * rg_r12, r21_0 * rg_r21, t12_0 * rg_t, t21_0 * rg_t)
+                }
+            };
             let (a, b, c, d) =
                 redheffer_product_complex_field_inner(p_rf, p_tb, p_tf, p_rb, r12, t21, t12, r21);
             p_rf = a;

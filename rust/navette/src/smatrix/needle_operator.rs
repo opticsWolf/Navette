@@ -83,7 +83,7 @@ pub fn admittance(is_s: bool, n: Complex64, cos: Complex64) -> Complex64 {
     if is_s {
         n * cos
     } else {
-        let c = if cos.norm() < EPS_COS {
+        let c = if cos.re.abs() < EPS_COS && cos.im.abs() < EPS_COS && cos.norm() < EPS_COS {
             cplx(EPS_COS, 0.0)
         } else {
             cos
