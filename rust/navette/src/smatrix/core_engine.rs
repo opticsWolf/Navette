@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! core_engine.rs
 //!
 //! Unified, request-driven engine. One Rust entry point solves the optical

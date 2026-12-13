@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/delta_e_94.rs
 //! Delta E 94 – CIE 1994 colour difference.
 //!

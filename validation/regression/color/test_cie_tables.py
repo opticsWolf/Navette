@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Native CIE DataCite parser and embedded catalog, bitwise vs json.load.
 
 Every embedded table must match the source JSON, including float bits.

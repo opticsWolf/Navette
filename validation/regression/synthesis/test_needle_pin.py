@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """The needle-run fingerprint pin (ground rule 5 / R1, F0.1).
 
 Until this file existed there was no in-tree test that pinned a bit-exact

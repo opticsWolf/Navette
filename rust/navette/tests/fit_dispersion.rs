@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Fit engine, phase 2 (`docs/plans/general_fit_plan.md` §4): dispersion
 //! models against measured optical constants.
 //!

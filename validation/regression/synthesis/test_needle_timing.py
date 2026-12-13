@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """`NeedleCycleConfig(record_timing=True)` observes the run and never steers it.
 
 The timers exist for `validation/benches/synthesis/bench_needle_insertion.py`.

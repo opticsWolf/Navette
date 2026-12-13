@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """0.7.11 (C4): ``Im(n) < 0`` is refused at every door, with one explanation.
 
 Optical gain has no representation in either solver path, and the two paths

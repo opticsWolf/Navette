@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Thin PyO3 bindings for the Navette color engine.
 //!
 //! No math here: every kernel lives in the pure-Rust `navette-color` core.

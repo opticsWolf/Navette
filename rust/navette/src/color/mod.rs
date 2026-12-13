@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! # navette_color
 //!
 //! Rust rewrite of the Loom unified color engine — a parity port of

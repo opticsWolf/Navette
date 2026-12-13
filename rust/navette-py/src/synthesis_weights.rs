@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Python door for W4 weight profiles (`navette::smatrix::synthesis::weights`).
 //!
 //! `WeightProfile` wraps the Rust enum: constructors build it, `evaluate`

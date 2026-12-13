@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::data — measured spectra and the residual rows they produce.
 //!
 //! Values are in the solver's conventions (decision 3): reflectances and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! synthesis::staged — A1: the needle pipeline as callable stages.
 //!
 //! The macro-loop in `cycle` is convenient for a full run but too coarse for

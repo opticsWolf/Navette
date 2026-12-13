@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Wavelength-grid generation from (start, step) segments.
 //!
 //! Port of `generate_wavelength_array_from_steps`. Given points

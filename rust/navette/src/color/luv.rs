@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/luv.rs
 //! XYZ ↔ CIELUV conversions (CIE 1976 L*u*v*).
 //!

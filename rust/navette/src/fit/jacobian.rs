@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::jacobian — the fit's own Jacobian (plan §3.7, phase 6).
 //!
 //! Central differences over the whole residual vector cost two full

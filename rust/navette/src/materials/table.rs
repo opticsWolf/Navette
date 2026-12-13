@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Tabulated and constant dispersion models.
 //!
 //! [`konstant_nk`] is a wavelength-independent `n + ik`.

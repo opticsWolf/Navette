@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """CI sync guard: re-extract the embedded color defaults from
 `rust/navette/data/CIE/` and byte-compare against `rust/navette/data/`.
 Exit 1 on any drift (loud, not silent). Stdlib only."""

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Native woven-grid provider (Phase E, triggered: Rust-only runs must
 //! serve measured n/k curves without touching Python).
 //!

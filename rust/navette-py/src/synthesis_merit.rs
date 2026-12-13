@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Python bindings for the synthesis merit bridge (`navette-smatrix`).
 //!
 //! Exposes `MeritSpec` (flat optimization targets + residual kernel),

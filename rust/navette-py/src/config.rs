@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Thin PyO3 config types: validated constructors over `navette::config`.
 //!
 //! These replace the pydantic models. Each class validates its input

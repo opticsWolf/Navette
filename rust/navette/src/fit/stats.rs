@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::stats — covariance and correlations at a solution.
 //!
 //! `C = (JᵀJ)⁻¹ · χ²_red`, with `JᵀJ = RᵀR` from the LM's own Householder

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Gradient interlayer: a gradient film between two plain films that takes
 //! its materials and its thickness from them.
 //!

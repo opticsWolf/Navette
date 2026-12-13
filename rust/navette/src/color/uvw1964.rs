@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/uvw1964.rs
 //! CIE 1964 U*V*W* colour space.
 //!

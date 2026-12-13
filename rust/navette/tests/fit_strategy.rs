@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Fit engine, phase 3 (`docs/plans/general_fit_plan.md` §3.8, §3.5.5):
 //! staged strategies, several samples, ties, priors, instrument data.
 //!

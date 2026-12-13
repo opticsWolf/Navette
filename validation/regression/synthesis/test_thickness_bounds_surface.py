@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """A4: per-material thickness bounds on the keyword and document doors.
 
 The config route (`pipeline_from_config`) has carried a material's

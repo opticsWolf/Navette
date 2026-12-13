@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Every angle door names its unit: ``*_deg=`` or ``*_rad=``, exactly one.
 
 There is no default unit. A grid is ``angles_deg=`` / ``angles_rad=``, a

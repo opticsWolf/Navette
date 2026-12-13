@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Regenerate the forward-model golden baseline -- on purpose only.
 
     python validation/regression/forward/gen_forward_golden.py          # dry run

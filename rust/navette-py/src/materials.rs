@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! PyO3 bindings for the Navette materials core.
 //!
 //! This crate contains NO math. Each `#[pyfunction]`:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Retardance targets in synthesis (W8a): ``RetR``/``RetT``/``DeltaR``/``DeltaT``.
 
 ``Ret = arg(z_p · conj(z_s))`` of one element (r_f for R, t_f for T), the

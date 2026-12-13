@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Solver speed: old-request workloads must not regress with backside outputs.
 
 Measures core_engine throughput on a fixed workload (40 wav x 3 angles,

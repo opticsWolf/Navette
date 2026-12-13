@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """The roughness cap: each interface is solved with min(sigma, d / cap).
 
 A film thinner than its roughness cannot carry two separate rough faces.

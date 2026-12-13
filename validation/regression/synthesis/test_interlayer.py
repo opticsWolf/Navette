@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Gradient interlayers between two films (layer_type 3).
 
 An interlayer names no material: its gradient runs from the film above it

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::model — the model one fit evaluation reads and writes.
 //!
 //! `Architect` and `Structure` share their structures and groups through

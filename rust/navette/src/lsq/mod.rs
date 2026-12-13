@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Least-squares solvers, shared by every path that fits or refines.
 //!
 //! - [`lm`]: Navette's bounded Levenberg-Marquardt, its settings

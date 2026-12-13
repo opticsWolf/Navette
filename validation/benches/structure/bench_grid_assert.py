@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Grid-assertion cost: solve_structure with vs without provider grids.
 
 Compares full-solve wall time on a fixed workload (100 wav, 7-layer

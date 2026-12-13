@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Benchmark: where a needle insertion spends its time, against film count.
 
 `bench_refold.py` times the per-cycle re-fold on a 3-wavelength, one-film

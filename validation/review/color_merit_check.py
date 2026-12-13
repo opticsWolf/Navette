@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 # Step 2: color_merit.rs independent verification.
 # Part A: merit value of a Lab+DeltaE2000 color demand vs my own Python chain
 #         (XYZ rectangular integral, k-normalization, Lab, Sharma DE2000)

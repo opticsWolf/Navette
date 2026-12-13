@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! synthesis::thickness_refine — the thickness parameters of the LM
 //! refinement inside needle synthesis, and their analytic Jacobian.
 //!

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """CI sync guard: the supported-target matrix in the target-kinds doc.
 
 The table under *What synthesis can target* in

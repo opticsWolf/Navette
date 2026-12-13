@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // AUTO-GENERATED matrices (natural row-major form) + numpy inverses.
 // out[j] = sum_i M[j][i] * v[i]  (i.e. standard M * column-vector).
 

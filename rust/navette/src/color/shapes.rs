@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 // src/color/shapes.rs
 //! Shape handling and broadcasting (re‑export of `metrics::map_pairs`).
 //!

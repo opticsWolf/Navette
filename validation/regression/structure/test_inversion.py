@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Regression: inversion mirror semantics (BUG-A/B/C/E accept).
 
 An inverted block must be a MIRROR: order reversed AND plane quantities

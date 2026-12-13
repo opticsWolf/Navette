@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Compare optional solvers on the review harness's thin-film cases (issue #2).
 
 Each (case, Jacobian mode, backend) is warmed up, then timed ``--repetitions``

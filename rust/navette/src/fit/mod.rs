@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! The general fit engine: any scalar of a model against measured spectra.
 //!
 //! Needle synthesis refines film thicknesses against design targets

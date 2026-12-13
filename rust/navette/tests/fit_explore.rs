@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Fit engine, phase 4 (`docs/plans/general_fit_plan.md` §3.8.1, §3.8.2):
 //! truths drawn from the groups' error laws, the strategy tournament and
 //! the recovery benchmark.

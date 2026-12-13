@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Stokes / DOP targets in synthesis (W8.6): ``S0R``…``S3R``, ``DOPR``,
 ``S0T``…``S3T``, ``DOPT`` for an input state ``stokes_input``.
 

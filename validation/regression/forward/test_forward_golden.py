@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Forward-model golden baseline: every spectral and phase output, recomputed.
 
 Each case in `_cases.CASES` is expanded through the structure layer, solved

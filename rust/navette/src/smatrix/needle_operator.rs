@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! needle_operator.rs
 //!
 //! Analytic needle-operator sensitivities (Tikhonravov's method) for

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Smoke tests for the pure-Python surface (no Rust build required)."""
 
 from __future__ import annotations

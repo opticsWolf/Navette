@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """0.7.13 (C7): the incoherent cascade against something that is not itself.
 
 The regression twins of ``validation/review/incoherent_check.py``. Everything

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::dispersion — fitting a material spec to measured optical constants.
 //!
 //! Not a separate optimizer: both doors build an ordinary [`FitProblem`]

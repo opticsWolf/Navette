@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::sets — selectors and parameter sets (plan §3.3.4, §3.3.5).
 //!
 //! A selector picks parameters out of a problem's declared list:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Cross-boundary differentials: Python model vs bound Rust model.
 
 Layer 3 of the verification contract (§8): both runtimes in one test.

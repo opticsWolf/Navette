@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """0.6.28: a layer's numbers are judged where they are written.
 
 Before this, several layer properties were accepted in silence and only

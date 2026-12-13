@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Embedded CIE reference tables (see the crate's `data/NOTICE` for attribution).
 //!
 //! The default `cie-data` feature embeds the full catalog. Disabling it

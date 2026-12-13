@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Extract embedded color defaults from `rust/navette/data/CIE/` into
 `rust/navette/data/*.json`. Run when the upstream CIE sources change;
 `tools/check_cie_sync.py` guards against unextracted drift."""

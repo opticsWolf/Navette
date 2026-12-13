@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Which fit strategy recovers a 20-layer coating best?
 //! (`docs/plans/general_fit_plan.md` §3.8.2, phase 4.)
 //!

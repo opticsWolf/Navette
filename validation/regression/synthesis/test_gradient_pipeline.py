@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Gradient mixture films in the synthesis pipeline (F1.1/F1.2, A5/R4).
 
 Design-path twins: a background gradient film expands WITH the profile

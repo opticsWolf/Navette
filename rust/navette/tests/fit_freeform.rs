@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Fit engine, phase 7 (`docs/plans/general_fit_plan.md` §4.6, §3.5.4):
 //! free-form optical constants.
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Differential evolution over a finite box, in the default build.
 //!
 //! Synchronous `DE/rand/1/bin` or `DE/best/1/bin` (Storn & Price): every

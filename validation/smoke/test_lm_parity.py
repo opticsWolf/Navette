@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """The bounded LM against ``scipy.optimize.least_squares`` (R4.4).
 
 ``docs/`` has claimed scipy parity for ``lsq/lm.rs`` since it

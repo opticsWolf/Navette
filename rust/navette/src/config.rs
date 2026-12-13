@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! navette::config — versioned program documents and section assembly.
 //!
 //! Rust-first port of the Python `config.program` + section builders:

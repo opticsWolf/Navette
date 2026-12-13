@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Native-backed weaver path twins the duck-backend adapter, bitwise."""
 import numpy as np
 import pytest

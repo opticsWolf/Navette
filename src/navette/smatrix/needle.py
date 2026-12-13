@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """navette.needle — Python interface to the analytic needle operator.
 
 Thin wrapper around ``needle_engine`` in the compiled Rust extension, which

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! synthesis::color_merit — colorimetric demand kernel (Option B plan D2).
 //!
 //! Color quantities and distances are checked against the compatibility

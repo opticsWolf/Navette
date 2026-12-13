@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Compute every figure on the project site with Navette itself.
 
 Each figure is a real engine run, not an illustration: the site's charts are

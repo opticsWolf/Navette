@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! fit::convert — instrument data into the solver's conventions
 //! (decision 3, plan §3.5.5).
 //!

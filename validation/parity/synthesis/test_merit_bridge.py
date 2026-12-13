@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Synthesis bridge: TargetCollection -> MeritSpec converter validation.
 
   1. Merit agreement: MeritSpec.merit == calculate_merit on identical data

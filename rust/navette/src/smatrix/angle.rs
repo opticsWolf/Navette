@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! `Radians`: the one type an incidence angle has inside Navette.
 //!
 //! Every calculation works in radians. A degree value exists only where a

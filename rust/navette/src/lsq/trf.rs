@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Navette -- Rust Rewrite of Numba-optimized thin-film optical solver
 //!
 //! lsq::trf — trust-region reflective, the bounded least-squares

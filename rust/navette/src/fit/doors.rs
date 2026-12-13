@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! JSON doors over the fit API: what `navette.fit` calls (plan §3.10.2).
 //!
 //! Each door takes JSON text and returns a JSON value, so the Python side
