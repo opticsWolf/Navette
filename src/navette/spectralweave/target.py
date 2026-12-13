@@ -343,6 +343,18 @@ class ColorTarget:
     ``tolerance`` (default 1). In ``DeltaE2000``, ``kL``, ``kC``
     and ``kH`` independently scale the lightness, chroma and hue terms
     (positive finite values, each defaulting to 1).
+    A named distance also accepts ``within``, a finite nonnegative radius
+    in the distance's units. The residual uses only the distance beyond
+    the radius, divided by ``tolerance``.
+
+    ``reference="white"`` uses the full-range illuminant white.
+    For Lab or LCh, it selects neutral chroma with ``DeltaAB`` or with
+    ``Channels`` and lightness ignored. LCh Channels also requires hue
+    ignored. In ``uv76`` the reference is the white's u′, v′ pair.
+    ``XyY`` supports it with Y ignored. For these chromaticity targets,
+    ``reference_illuminant`` optionally supplies the white source using
+    the same forms as ``illuminant``. The sample is still integrated
+    under ``illuminant``.
     Oklab references are D65-Oklab (non-D65 demands Bradford-adapt first;
     in-tree D65 white carries a pre-existing ~1e-4 b offset — systematic,
     far below demand relevance). LCh hue wraps before scaling; near-neutral
@@ -364,7 +376,7 @@ class ColorTarget:
     illuminant:   Union[str, dict] = "D65"
     observer:     Union[str, dict] = "1931_2deg"
     quantity:     ColorQuantity = "Lab"
-    reference:    Union[tuple, list, float] = (62.0, 18.0, -34.0)
+    reference:    Union[tuple, list, float, Literal["white"]] = (62.0, 18.0, -34.0)
     distance:     ColorDistance = "DeltaE2000"
     weight:       float = 1.0
     kind:         str = "Exact"
@@ -384,10 +396,17 @@ class ColorTarget:
     kL: float = field(default=1.0, kw_only=True)
     kC: float = field(default=1.0, kw_only=True)
     kH: float = field(default=1.0, kw_only=True)
+    reference_illuminant: str | dict | None = field(default=None, kw_only=True)
+    within: float | None = field(default=None, kw_only=True)
 
     def _dump(self) -> dict:
+        reference_source = {}
+        if self.reference_illuminant is not None:
+            reference_source["reference_illuminant"] = _dump_table(
+                self.reference_illuminant, "reference_illuminant")
         return {
             **_dump_environment(self.environment),
+            **reference_source,
             "curve": str(self.curve),
             **_dump_angle("angle", self.angle_deg, self.angle_rad, normal=True),
             "illuminant": _dump_table(self.illuminant, "illuminant"),
@@ -399,7 +418,8 @@ class ColorTarget:
             "kind": str(self.kind), "transform": str(self.transform),
             "wavelength_range": _dump_range(self.wavelength_range),
             "yi_cx": self.yi_cx, "yi_cz": self.yi_cz,
-            **_dump_color_metric(self.tolerances, self.tolerance, self.kL, self.kC, self.kH),
+            **_dump_color_metric(self.tolerances, self.tolerance, self.kL, self.kC, self.kH,
+                                 self.within),
         }
 
     def __post_init__(self) -> None:
@@ -408,17 +428,17 @@ class ColorTarget:
         _validate(_json.dumps({"spectral": [], "angular": [], "color": [self._dump()]}))
 
 
-def _dump_color_metric(tolerances, tolerance, kL, kC, kH):
+def _dump_color_metric(tolerances, tolerance, kL, kC, kH, within):
     """Keep JSON numeric and preserve null entries in a tolerance vector."""
-    def finite(value, name):
+    def finite(value, name, bound="> 0"):
         if isinstance(value, bool) or not isinstance(value, Real):
-            raise ValueError(f"color: {name} must be finite and > 0.")
+            raise ValueError(f"color: {name} must be finite and {bound}.")
         try:
             value = float(value)
         except OverflowError as exc:
-            raise ValueError(f"color: {name} must be finite and > 0.") from exc
+            raise ValueError(f"color: {name} must be finite and {bound}.") from exc
         if not isfinite(value):
-            raise ValueError(f"color: {name} must be finite and > 0.")
+            raise ValueError(f"color: {name} must be finite and {bound}.")
         return value
 
     out = {}
@@ -431,6 +451,8 @@ def _dump_color_metric(tolerances, tolerance, kL, kC, kH):
             out["tolerances"] = finite(tolerances, "tolerances")
     if tolerance is not None:
         out["tolerance"] = finite(tolerance, "tolerance")
+    if within is not None:
+        out["within"] = finite(within, "within", ">= 0")
     for name, value in (("kL", kL), ("kC", kC), ("kH", kH)):
         value = finite(value, name)
         if value != 1.0:
@@ -523,9 +545,8 @@ def _dump_range(wr: Union[tuple, list, None]):
     return wr
 
 
-def _dump_reference(ref: Union[tuple, list, float]):
-    """Triple -> [f, f, f], scalar -> float; anything else passes through
-    for the native validator to refuse with a named message."""
+def _dump_reference(ref: Union[tuple, list, float, Literal["white"]]):
+    """Normalize numeric references and pass named references through."""
     if isinstance(ref, bool):
         return ref
     if isinstance(ref, (int, float)):

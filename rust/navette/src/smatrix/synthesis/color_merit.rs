@@ -100,6 +100,18 @@ pub enum ColorReference {
     Scalar(f64),
 }
 
+pub(crate) enum ColorReferenceInput {
+    Explicit(ColorReference),
+    /// Optional reference illuminant as (wavelengths, values).
+    White(Option<(Vec<f64>, Vec<f64>)>),
+}
+
+impl From<ColorReference> for ColorReferenceInput {
+    fn from(reference: ColorReference) -> Self {
+        Self::Explicit(reference)
+    }
+}
+
 /// One compiled color demand. Tables ride NATIVE grids (resampled per eval
 /// into scratch — no memo, keeps future holders `Send+Sync`). `white` is
 /// the demand illuminant's own white, integrated once here at construction
@@ -131,10 +143,13 @@ pub struct ColorDemand {
     pub wr: Option<[f64; 2]>,
     pub quantity: ColorQuantity,
     pub reference: ColorReference,
+    /// Whether the numeric reference was resolved from `reference="white"`.
+    pub reference_is_white: bool,
     pub distance: ColorDistance,
     /// Per-channel tolerances (Channels mode). Unit default (documented).
     pub tol: [f64; 3],
     distance_tolerance: f64,
+    within: Option<f64>,
     de2000_k: [f64; 3],
     pub weight: f64,
 }
@@ -155,6 +170,109 @@ fn check_grid(name: &str, wl: &[f64], cols: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn check_reference_shape(
+    quantity: ColorQuantity,
+    reference: &ColorReference,
+) -> Result<(), String> {
+    let message = match (quantity, reference) {
+        (_, ColorReference::Triple(t)) if quantity.arity() == 3 => {
+            if t.iter().any(|v| !v.is_finite()) {
+                return Err("color: non-finite reference triple.".to_string());
+            }
+            return Ok(());
+        }
+        (ColorQuantity::Uv76, ColorReference::Pair(t)) => {
+            if t.iter().any(|v| !v.is_finite()) {
+                return Err("color: non-finite uv76 reference pair.".to_string());
+            }
+            return Ok(());
+        }
+        (ColorQuantity::DomWl | ColorQuantity::White, ColorReference::Pair(_))
+        | (ColorQuantity::Y | ColorQuantity::Yellow, ColorReference::Scalar(_)) => return Ok(()),
+        (ColorQuantity::DomWl, _) => {
+            "color: quantity 'DomWl' needs a [2] [wavelength_nm, purity] reference."
+        }
+        (ColorQuantity::Y, _) => "color: quantity 'Y' needs a scalar reference.",
+        (ColorQuantity::White, _) => {
+            "color: quantity 'White' needs a [2] [whiteness, tint] reference."
+        }
+        (ColorQuantity::Yellow, _) => "color: quantity 'Yellow' needs a scalar reference.",
+        (ColorQuantity::Uv76, _) => "color: quantity 'uv76' needs a [2] [u', v'] pair reference.",
+        (_, ColorReference::Pair(_)) => {
+            "color: [2] pair reference needs quantity 'DomWl'|'White'|'uv76'."
+        }
+        (_, _) => "color: scalar reference needs quantity 'Y'.",
+    };
+    Err(message.to_string())
+}
+
+fn illuminant_white(
+    cmf: &[[f64; 3]],
+    cmf_wl: &[f64],
+    illum: &[f64],
+    illum_wl: &[f64],
+) -> Result<[f64; 3], String> {
+    let ones = vec![1.0; illum.len()];
+    let white = xyz_of_spectrum(&ones, illum_wl, cmf, cmf_wl, illum, illum_wl, None)?;
+    if white.iter().any(|v| !v.is_finite()) {
+        return Err("color: degenerate illuminant (non-finite white point).".to_string());
+    }
+    Ok(white)
+}
+
+fn resolve_white_reference(
+    quantity: ColorQuantity,
+    distance: ColorDistance,
+    white: [f64; 3],
+    source: Option<&(Vec<f64>, Vec<f64>)>,
+    cmf: &[[f64; 3]],
+    cmf_wl: &[f64],
+) -> Result<ColorReference, String> {
+    use ColorQuantity::{LCh, Lab, Uv76, XyY};
+    if !matches!(quantity, Lab | LCh | Uv76 | XyY) {
+        return Err(
+            "color: reference='white' is supported for Lab, LCh, XyY and uv76.".to_string(),
+        );
+    }
+    let white = if let Some((wl, illum)) = source {
+        if !matches!(quantity, Uv76 | XyY) {
+            return Err("color: reference_illuminant requires uv76 or XyY because Lab and LCh use the demand white.".to_string());
+        }
+        check_grid("reference_illuminant", wl, illum.len())?;
+        if wl.len() != illum.len() || illum.iter().any(|v| !v.is_finite()) {
+            return Err(
+                "color: reference_illuminant values must be finite and match its wavelength grid."
+                    .to_string(),
+            );
+        }
+        illuminant_white(cmf, cmf_wl, illum, wl)
+            .map_err(|error| format!("reference_illuminant: {error}"))?
+    } else {
+        white
+    };
+    match (quantity, distance) {
+        (Lab | LCh, ColorDistance::Channels | ColorDistance::DeltaAB) => {
+            Ok(ColorReference::Triple([100.0, 0.0, 0.0]))
+        }
+        (Lab | LCh, _) => Err(
+            "color: Lab/LCh reference='white' requires DeltaAB or Channels with L ignored."
+                .to_string(),
+        ),
+        (Uv76, _) => {
+            let (u, v) = uv76_of_xyz(&white)?;
+            Ok(ColorReference::Pair([u, v]))
+        }
+        (XyY, _) => {
+            let sum: f64 = white.iter().sum();
+            if !sum.is_finite() || sum <= 1e-12 {
+                return Err("color: degenerate white point in XyY reference.".to_string());
+            }
+            Ok(ColorReference::Triple(color_of_xyz(&white, &white, XyY)?))
+        }
+        _ => unreachable!("checked white-reference quantity"),
+    }
+}
+
 impl ColorDemand {
     pub(crate) fn new(
         key_idx: u32,
@@ -163,49 +281,16 @@ impl ColorDemand {
         illuminant: Vec<f64>,
         illum_wl: Vec<f64>,
         quantity: ColorQuantity,
-        reference: ColorReference,
+        reference: impl Into<ColorReferenceInput>,
         distance: ColorDistance,
         weight: f64,
         yi_cx: f64,
         yi_cz: f64,
         wr: Option<[f64; 2]>,
     ) -> Result<Self, String> {
-        // Reference shape gates on quantity (all three shapes, both directions).
-        match (&quantity, &reference) {
-            (
-                ColorQuantity::DomWl | ColorQuantity::White | ColorQuantity::Uv76,
-                ColorReference::Pair(_),
-            ) => {}
-            (ColorQuantity::Y | ColorQuantity::Yellow, ColorReference::Scalar(_)) => {}
-            (_, ColorReference::Triple(_)) if quantity.arity() == 3 => {}
-            (ColorQuantity::DomWl, _) => {
-                return Err(
-                    "color: quantity 'DomWl' needs a [2] [wavelength_nm, purity] reference."
-                        .to_string(),
-                );
-            }
-            (ColorQuantity::Y, _) => {
-                return Err("color: quantity 'Y' needs a scalar reference.".to_string());
-            }
-            (ColorQuantity::White, _) => {
-                return Err(
-                    "color: quantity 'White' needs a [2] [whiteness, tint] reference.".to_string(),
-                );
-            }
-            (ColorQuantity::Yellow, _) => {
-                return Err("color: quantity 'Yellow' needs a scalar reference.".to_string());
-            }
-            (ColorQuantity::Uv76, _) => {
-                return Err(
-                    "color: quantity 'uv76' needs a [2] [u', v'] pair reference.".to_string(),
-                );
-            }
-            (_, ColorReference::Pair(_)) => {
-                return Err(
-                    "color: [2] pair reference needs quantity 'DomWl'|'White'|'uv76'.".to_string(),
-                );
-            }
-            (_, _) => return Err("color: scalar reference needs quantity 'Y'.".to_string()),
+        let reference = reference.into();
+        if let ColorReferenceInput::Explicit(reference) = &reference {
+            check_reference_shape(quantity, reference)?;
         }
         // Compat matrix (§D2): ΔE is Lab-space (XyY takes Channels);
         // Oklab-ΔE would double-count (equal-tol Channels is mathematically
@@ -283,17 +368,6 @@ impl ColorDemand {
                 "color: weight must be finite and >= 0, got {weight}."
             ));
         }
-        if let ColorReference::Triple(t) = &reference
-            && t.iter().any(|v| !v.is_finite())
-        {
-            return Err("color: non-finite reference triple.".to_string());
-        }
-        if quantity == ColorQuantity::Uv76
-            && let ColorReference::Pair(t) = &reference
-            && t.iter().any(|v| !v.is_finite())
-        {
-            return Err("color: non-finite uv76 reference pair.".to_string());
-        }
         if !yi_cx.is_finite() || !yi_cz.is_finite() {
             return Err("color: non-finite E313 coefficients.".to_string());
         }
@@ -328,19 +402,14 @@ impl ColorDemand {
         // its NATIVE grid (no resample involved — both tables native here).
         // ALWAYS full range (`None`): the white is the illuminant's own white,
         // never windowed — `wr` restricts the sample integral only.
-        let ones = vec![1.0; illuminant.len()];
-        let white = xyz_of_spectrum(
-            &ones,
-            &illum_wl,
-            &cmf,
-            &cmf_wl,
-            &illuminant,
-            &illum_wl,
-            None,
-        )?;
-        if white.iter().any(|v| !v.is_finite()) {
-            return Err("color: degenerate illuminant (non-finite white point).".to_string());
-        }
+        let white = illuminant_white(&cmf, &cmf_wl, &illuminant, &illum_wl)?;
+        let (reference, reference_is_white) = match reference {
+            ColorReferenceInput::Explicit(reference) => (reference, false),
+            ColorReferenceInput::White(source) => (
+                resolve_white_reference(quantity, distance, white, source.as_ref(), &cmf, &cmf_wl)?,
+                true,
+            ),
+        };
         Ok(ColorDemand {
             key_idx,
             env_idx: 0,
@@ -355,9 +424,11 @@ impl ColorDemand {
             white,
             quantity,
             reference,
+            reference_is_white,
             distance,
             tol: [1.0, 1.0, 1.0],
             distance_tolerance: 1.0,
+            within: None,
             de2000_k: [1.0; 3],
             weight,
         })
@@ -412,6 +483,36 @@ impl ColorDemand {
             return Err("color: non-default kL, kC or kH requires 'DeltaE2000'.".to_string());
         }
         self.de2000_k = k;
+        if self.reference_is_white && self.distance == ColorDistance::Channels {
+            match self.quantity {
+                ColorQuantity::Lab | ColorQuantity::LCh if self.tol[0] != f64::INFINITY => {
+                    return Err("color: Lab/LCh reference='white' requires L ignored in Channels (use None/null), or use DeltaAB.".to_string());
+                }
+                ColorQuantity::LCh if self.tol[2] != f64::INFINITY => {
+                    return Err("color: LCh reference='white' requires hue ignored in Channels (use None/null), or use DeltaAB.".to_string());
+                }
+                ColorQuantity::XyY if self.tol[2] != f64::INFINITY => {
+                    return Err(
+                        "color: XyY reference='white' requires Y ignored (use None/null)."
+                            .to_string(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn with_radius(mut self, within: Option<f64>) -> Result<Self, String> {
+        if let Some(radius) = within {
+            if self.distance == ColorDistance::Channels {
+                return Err("color: 'within' requires a named distance with one radius; Channels compares each coordinate individually.".to_string());
+            }
+            if !radius.is_finite() || radius < 0.0 {
+                return Err("color: within must be finite and >= 0.".to_string());
+            }
+            self.within = (radius > 0.0).then_some(radius);
+        }
         Ok(self)
     }
 }
@@ -709,6 +810,11 @@ fn channel_residual(value: f64, target: f64, tolerance: f64) -> f64 {
 }
 
 fn distance_objective(demand: &ColorDemand, distance: f64) -> f64 {
+    let distance = match demand.within {
+        Some(radius) if distance <= radius => return 0.0,
+        Some(radius) => distance - radius,
+        None => distance,
+    };
     let r = distance / demand.distance_tolerance;
     demand.weight * r * r
 }
@@ -870,6 +976,11 @@ pub(crate) fn eval_color_covered(
     if !f0.is_finite() {
         return Err("color: non-finite objective at op point.".to_string());
     }
+    // At and inside a positive radius the squared exceedance has zero slope,
+    // even if an FD probe would land just outside.
+    if demand.within.is_some() && f0 == 0.0 {
+        return Ok((0.0, ws.idx.into_iter().map(|i| (i, 0.0)).collect()));
+    }
     // Central FD of F over XYZ.
     let mut df = [0.0; 3];
     for j in 0..3 {
@@ -948,6 +1059,73 @@ mod tests {
             E313_CZ_D65_10,
             None,
         )
+    }
+
+    #[test]
+    fn white_delta_ab_scores_sample_chroma() {
+        let (wl, cmf, illum_wl, illum) = toy();
+        let d = ColorDemand::new(
+            0,
+            cmf,
+            wl.clone(),
+            illum,
+            illum_wl,
+            ColorQuantity::Lab,
+            ColorReferenceInput::White(None),
+            ColorDistance::DeltaAB,
+            1.0,
+            E313_CX_D65_10,
+            E313_CZ_D65_10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(d.reference, ColorReference::Triple([100.0, 0.0, 0.0]));
+        assert!(eval_color(&d, &[0.4; 8], &wl).unwrap().0 < 1e-12);
+        let colored = [0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55];
+        let xyz = xyz_of_spectrum(
+            &colored,
+            &wl,
+            &d.cmf,
+            &d.cmf_wl,
+            &d.illuminant,
+            &d.illum_wl,
+            None,
+        )
+        .unwrap();
+        let [_, a, b] = color_of_xyz(&xyz, &d.white, ColorQuantity::Lab).unwrap();
+        assert!((eval_color(&d, &colored, &wl).unwrap().0 - a.hypot(b)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn radius_preserves_zero_and_has_zero_gradient_at_the_boundary() {
+        let (wl, _, _, _) = toy();
+        let row = [0.35, 0.41, 0.6, 0.43, 0.64, 0.55, 0.65, 0.52];
+        let d = toy_metric(
+            ColorQuantity::Uv76,
+            ColorReference::Pair([0.28, 0.51]),
+            ColorDistance::DeltaUV,
+        )
+        .unwrap();
+        let (residual, gradient) = eval_color(&d, &row, &wl).unwrap();
+        let baseline = (
+            residual.to_bits(),
+            gradient.iter().map(|g| g.to_bits()).collect::<Vec<_>>(),
+        );
+        let (r_zero, g_zero) =
+            eval_color(&d.clone().with_radius(Some(0.0)).unwrap(), &row, &wl).unwrap();
+        assert_eq!(
+            (
+                r_zero.to_bits(),
+                g_zero.iter().map(|g| g.to_bits()).collect()
+            ),
+            baseline
+        );
+        let radius = residual / d.weight.sqrt();
+        let bounded = d.with_radius(Some(radius + 1e-12)).unwrap();
+        let (r, grad) = eval_color_covered(&bounded, &row, &wl).unwrap();
+        assert_eq!(r.to_bits(), 0.0f64.to_bits());
+        assert_eq!(grad.len(), row.len());
+        assert!(grad.iter().all(|&(_, g)| g.to_bits() == 0.0f64.to_bits()));
     }
 
     #[test]

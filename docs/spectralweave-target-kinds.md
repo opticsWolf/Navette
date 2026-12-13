@@ -711,6 +711,56 @@ from the target pair. `DeltaAB` measures $\sqrt{(a^* - a_t^*)^2 +
 | `Lab` or `LCh` with `DeltaAB` | Omits the L* difference | a* and b* shrink at low lightness even at fixed chromaticity. An AR reflection near 0.5% has L* around 4–5. |
 | `DeltaE2000` with large `kL` | Downweights the ΔL* term | The chroma and hue terms still depend on the Lab coordinates. |
 
+### White references and distance radii
+
+`reference="white"` resolves once at compile time from the full
+illuminant and observer overlap. A `wavelength_range` restricts the sample
+integral only. The demand stores the numeric reference and records that
+it came from a white point.
+
+| Quantity | White reference |
+|---|---|
+| `Lab` | Neutral Lab with a* = b* = 0. Use `DeltaAB` or `Channels` with L* ignored. |
+| `LCh` | Neutral LCh with C* = 0. Use `DeltaAB` or `Channels` with both lightness and hue ignored. Hue is undefined at zero chroma. |
+| `uv76` | The white's u′, v′ chromaticity pair. |
+| `XyY` | The white's x, y chromaticity. Use `Channels` with Y ignored. |
+
+Other quantities require numeric references. Lab and LCh store a white
+lightness of 100 for reporting, and the supported distances and masks
+exclude it. For `uv76` and `XyY` white references, optional
+`reference_illuminant` takes the same forms as `illuminant` (`"D65"` or
+an explicit table). The same observer computes both whites. It changes
+the chromaticity reference while the sample continues to use the demand
+illuminant. Lab and LCh use the demand white for their coordinates.
+
+`within=r` accepts a finite nonnegative radius for `DeltaUV`, `DeltaAB`,
+`DeltaE76` and `DeltaE2000`. The cost is
+`weight * (max(0, distance - r) / tolerance)^2`. Inside the radius and
+at its edge, both cost and gradient are zero. Slightly outside, a
+central difference can sample both sides of the edge. Use `tolerance`
+to set how strongly the cost grows outside the radius. `Channels` uses
+one scale per coordinate and has no shared radius. Omitting `within` or
+setting it to zero gives the ordinary squared-distance objective.
+
+For an AR coating, keep reflected color within two Lab a*b* units of
+neutral under D65. For a filter in front of an LED, keep transmitted
+chromaticity within 0.004 of the LED's own white. Here
+`led_wavelengths` is the LED spectrum's wavelength grid in nm and
+`led_spd` holds its spectral power values.
+
+```python
+from navette.spectralweave import ColorTarget
+
+ar_color = ColorTarget(curve="Ru", illuminant="D65", quantity="Lab",
+                       reference="white", distance="DeltaAB", within=2.0)
+led_color = ColorTarget(curve="Tu", quantity="uv76", reference="white",
+                        distance="DeltaUV", within=0.004,
+                        illuminant={"wavelengths": led_wavelengths, "values": led_spd})
+```
+
+Set `reference_illuminant="D65"` on the LED demand to compare its filtered
+chromaticity with D65 instead.
+
 ### Extended quantities (P2: LCh | Oklab | Y)
 
 - **LCh:** references convert LCh→Lab once per eval; DeltaE is measured

@@ -72,6 +72,53 @@ def test_metric_options_dump_uses_null_for_ignored_channels_and_omits_defaults()
   ColorTarget(tolerances=[1.0, 1.0, 1.0])
 
 
+@pytest.mark.parametrize("quantity", ["Oklab", "Luv", "XYZ", "sRGB", "Din99",
+                                      "DomWl", "White", "Yellow", "Y"])
+def test_white_refuses_quantities_without_white_reference_semantics(quantity):
+  with pytest.raises(ValueError, match="supported for Lab, LCh, XyY and uv76"):
+    ColorTarget(quantity=quantity, reference="white", distance="Channels")
+
+
+@pytest.mark.parametrize("options,message", [
+    (dict(reference="White", distance="DeltaAB"), "reference must be"),
+    (dict(reference="white", distance="DeltaE76"), "requires DeltaAB"),
+    (dict(reference="white", quantity="LCh"), "requires DeltaAB"),
+    (dict(reference="white", distance="Channels"), "requires L ignored"),
+    (dict(reference="white", quantity="LCh", distance="Channels", tolerances=(None, 1.0, 1.0)),
+     "requires hue ignored"),
+    (dict(reference="white", quantity="XyY", distance="Channels"), "requires Y ignored"),
+    (dict(reference="white", quantity="XyY", distance="DeltaUV"), "needs quantity 'uv76'"),
+    (dict(reference="white", distance="DeltaAB", reference_illuminant="D65"),
+     "reference_illuminant requires uv76 or XyY"),
+    (dict(reference="white", quantity="LCh", distance="DeltaAB", reference_illuminant="D65"),
+     "reference_illuminant requires uv76 or XyY"),
+    (dict(reference=(62.0, 18.0, -34.0), reference_illuminant="D65"), "requires reference"),
+    (dict(reference="white", quantity="uv76", distance="DeltaUV", reference_illuminant="A"),
+     "unknown reference_illuminant"),
+    (dict(reference="white", quantity="uv76", distance="DeltaUV",
+          reference_illuminant={"wavelengths": [500.0, 510.0], "values": [1.0]}),
+     "values must be finite and match"),
+    (dict(distance="Channels", within=0.0), "'within' requires a named distance"),
+    (dict(within=-1.0), r"within.*finite and >= 0"),
+    (dict(within=float("nan")), r"within.*finite and >= 0"),
+    (dict(within=float("inf")), r"within.*finite and >= 0"),
+])
+def test_white_reference_and_radius_refusals(options, message):
+  with pytest.raises(ValueError, match=message):
+    ColorTarget(**options)
+
+
+def test_white_reference_fields_dump_and_roundtrip():
+  target = ColorTarget(quantity="uv76", reference="white", distance="DeltaUV",
+                       reference_illuminant="D65", within=0.004)
+  doc = target._dump()
+  assert doc["reference"] == "white" and doc["reference_illuminant"] == "D65"
+  assert doc["within"] == 0.004
+  from navette._smatrix import compile_merit_spec
+  assert compile_merit_spec(json.dumps({"color": [doc]})).n_residuals() == 1
+  assert not {"reference_illuminant", "within"} & ColorTarget()._dump().keys()
+
+
 def test_dump_passes_names_through():
   # Deviation from the D6 draft (recorded in the plan): _dump does NOT
   # bake 471-point tables into every document — names ride through and the

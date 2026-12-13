@@ -16,6 +16,9 @@ All notable changes to Navette are recorded here. Work items reference
   the CIE 1976 `uv76` quantity, `DeltaUV` and `DeltaAB`, scalar
   tolerances for named distances, and the `kL`, `kC` and `kH`
   factors for `DeltaE2000`.
+- Color targets accept `reference="white"` for neutral Lab/LCh and
+  chromaticity, an optional `reference_illuminant` for chromaticity,
+  and a `within` radius for named color distances.
 
 ### Breaking
 

@@ -423,6 +423,10 @@ def compile_merit_spec(request_json: str) -> MeritSpec:
     a scalar `tolerance`. DeltaE2000 also accepts `kL`, `kC`, and `kH`.
     `uv76` takes a [u′, v′] reference and supports Channels and DeltaUV.
     DeltaAB, DeltaE76, and DeltaE2000 accept Lab and LCh.
+    Named distances accept a nonnegative `within` radius. References
+    may be `"white"` with DeltaAB, uv76, or Channels with the appropriate
+    lightness and undefined hue channels ignored. Only uv76 and XyY
+    white references accept an alternate `reference_illuminant`.
     """
     ...
 def reference_rotation(

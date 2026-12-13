@@ -1,7 +1,8 @@
 # Release 0.12 plan
 
-Status: planned, nothing implemented yet. Base: `main` at 0.11.0 (`3b27941`).
-Work happens on a new branch off `main`.
+Status: items 1 and 2 and color additions 1–4 are implemented on
+`dev_0_12`. Item 4 (release verification and docs pass) is pending.
+Base: `main` at 0.11.0 (`3b27941`).
 
 Scope:
 
@@ -47,13 +48,8 @@ precision below cos θ ≈ 1.5e-8 (about 1e-5° from grazing).
 
 ## 3. Color targets
 
-Current state (`rust/navette/src/smatrix/synthesis/color_merit.rs`): 15 quantities
-(Lab, xyY, LCh, Oklab, Y, DomWl, sRGB, Luv, XYZ, DIN99, White, Yellow, ...) with
-`DeltaE2000 | DeltaE76 | Channels`. Gaps:
-
-- Channel tolerances are fixed at 1, so lightness cannot be dropped.
-- The reference is always an explicit coordinate.
-- Every demand is an exact match; there is no "within this distance".
+The color-demand implementation lives in
+`rust/navette/src/smatrix/synthesis/color_merit.rs`.
 
 ### Distance without lightness
 
@@ -62,24 +58,31 @@ Current state (`rust/navette/src/smatrix/synthesis/color_merit.rs`): 15 quantiti
 | **Δu′v′** (CIE 1976 UCS) | Exactly | Standard for light sources and LED binning (ANSI C78.377). Much more perceptually even than xy. Recommended. |
 | Δxy | Exactly | Uneven: just-noticeable regions vary about 20:1. Fine for reporting, poor as a merit. |
 | Δa\*b\* = √(ΔC\*² + ΔH\*²) | Partly | a\*, b\* shrink with lightness: the same chromaticity gives smaller a\*b\* at L\* = 10 than at L\* = 60. A ~0.5 % AR reflection sits at L\* ≈ 4-5. Still the usual way AR reflected color is specified. Hue angle h is nearly lightness-invariant; chroma C\* is not. |
-| ΔE2000 with large kL | Drops the ΔL term | `delta_e_2000_single` already takes kL, kC, kH (currently fixed at 1). Same darkness caveat as a\*b\*. |
+| ΔE2000 with large kL | Downweights the ΔL term | kL, kC and kH default to 1. Same darkness caveat as a\*b\*. |
 
 ### Additions
 
-1. **Per-channel tolerances**, with a way to ignore a channel (e.g. xyY with Y ignored
-   is a pure xy target). Removes the "unit tolerances only" limitation in
-   `docs/spectralweave-target-kinds.md`.
-2. **A u′v′ quantity** (pair reference) and named lightness-free distances:
-   `DeltaUV`, `DeltaAB`, plus kL/kC/kH exposed on `DeltaE2000`.
-3. **References:**
-   - any explicit coordinate (triple, or a pair for u′v′ / a\*b\*), as today;
-   - `reference="white"`: the demand illuminant's own white point (Lab a\* = b\* = 0,
-     or the source's u′v′). Measures how much the coating tints the light (neutral
-     coating target);
-   - optional separate reference source, e.g. lit by an LED, measured from D65.
-   Several color demands per design, each with its own reference, angle and environment.
-4. **`within=r` radius:** zero cost inside the radius (e.g. Δu′v′ ≤ 0.004), smooth
-   penalty outside, same semantics as the pointwise `r` range kind (`kind_residual`).
+1. **Done — channel tolerances.** `tolerances` broadcasts a scalar or
+   takes one value per channel. `None` in a sequence ignores that
+   coordinate. Named distances use the scalar divisor `tolerance`.
+2. **Done — quantities and distances.** `uv76` names the CIE 1976 u′v′
+   pair and is the only quantity for `DeltaUV`. `DeltaAB` takes Lab or
+   LCh, converting LCh references to Lab. `DeltaE2000` accepts kL/kC/kH.
+3. **Done — white references.** `reference="white"` resolves at compile
+   time and retains a flag alongside the resolved numeric coordinates.
+   The full-range white is independent of the sample's wavelength
+   window. Lab/LCh store `[100, 0, 0]` and use `DeltaAB` or Channels with
+   L* ignored. LCh Channels also requires hue ignored. `uv76` uses the
+   white's chromaticity pair. `XyY` requires Y ignored. Only `uv76`
+   and `XyY` white references allow `reference_illuminant` as a named
+   D65 source or explicit spectrum, using the demand observer. Other
+   quantities use explicit numeric references.
+4. **Done — distance radius.** A named distance accepts finite
+   `within >= 0` and penalizes the squared exceedance beyond that
+   radius. Omitted and zero radii use the exact-distance calculation.
+   Inside and at a positive radius the gradient is zero. Outside, a
+   finite-difference probe can cross the edge. Channels uses its
+   coordinate-wise tolerances.
 5. **Later (not 0.12):** Duv and CCT against the Planckian locus.
 
 Color demands do not pass through `TargetWeaver` normalization, so this work does not

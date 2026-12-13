@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use super::color_merit::{
-    ColorDemand, ColorDistance, ColorQuantity, ColorReference, ColorTolerances,
+    ColorDemand, ColorDistance, ColorQuantity, ColorReference, ColorReferenceInput, ColorTolerances,
 };
 use super::merit::{
     ConstraintKind, CurveId, IntensityRatio, MeritKey, MeritSpec, MeritTarget, Radians,
@@ -183,8 +183,7 @@ pub enum CmfJson {
     Table(CmfTable),
 }
 
-/// Reference shape that survives JSON: valid triple/scalar, or the raw
-/// value for a named refusal (a non-3 array never reaches ColorReference).
+/// A numeric reference, or a raw value for a named reference or shape error.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum ReferenceJson {
@@ -206,7 +205,11 @@ pub struct ColorTargetJson {
     pub observer: CmfJson,
     pub quantity: String,
     pub reference: ReferenceJson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_illuminant: Option<IllumJson>,
     pub distance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerances: Option<ColorTolerances>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -905,26 +908,26 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
             ));
         }
     };
-    let reference = match &t.reference {
-        ReferenceJson::Valid(r) => r.clone(),
-        ReferenceJson::Other(v) => {
+    let reference = match (&t.reference, &t.reference_illuminant) {
+        (ReferenceJson::Other(v), source) if v.as_str() == Some("white") => {
+            ColorReferenceInput::White(
+                source
+                    .as_ref()
+                    .map(|s| color_illuminant(s, "reference_illuminant"))
+                    .transpose()?,
+            )
+        }
+        (_, Some(_)) => {
+            return Err("color: reference_illuminant requires reference=\"white\".".to_string());
+        }
+        (ReferenceJson::Valid(r), None) => r.clone().into(),
+        (ReferenceJson::Other(v), None) => {
             return Err(format!(
-                "color: reference must be a [3] triple (scalar for 'Y'|'Yellow', [2] pair for 'DomWl'|'White'|'uv76'), got {v}."
+                "color: reference must be \"white\" or a [3] triple (scalar for 'Y'|'Yellow', [2] pair for 'DomWl'|'White'|'uv76'), got {v}."
             ));
         }
     };
-    let (illum_wl, illum) = match &t.illuminant {
-        IllumJson::Name(n) if n == "D65" => {
-            let d = default_tables();
-            (d.illum_wl.clone(), d.illum.clone())
-        }
-        IllumJson::Name(n) => {
-            return Err(format!(
-                "color: unknown illuminant {n:?} (supported names: 'D65'; or pass an explicit table)."
-            ));
-        }
-        IllumJson::Table(tab) => (tab.wavelengths.clone(), tab.values.clone()),
-    };
+    let (illum_wl, illum) = color_illuminant(&t.illuminant, "illuminant")?;
     let (cmf_wl, cmf) = match &t.observer {
         CmfJson::Name(n) if n == "1931_2deg" => {
             let d = default_tables();
@@ -953,7 +956,21 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
             .unwrap_or(crate::smatrix::synthesis::color_merit::E313_CZ_D65_10),
         t.wavelength_range,
     )?
-    .with_metric_options(t.tolerances.as_ref(), t.tolerance, [t.k_l, t.k_c, t.k_h])
+    .with_metric_options(t.tolerances.as_ref(), t.tolerance, [t.k_l, t.k_c, t.k_h])?
+    .with_radius(t.within)
+}
+
+fn color_illuminant(source: &IllumJson, field: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    match source {
+        IllumJson::Name(n) if n == "D65" => {
+            let d = default_tables();
+            Ok((d.illum_wl.clone(), d.illum.clone()))
+        }
+        IllumJson::Name(n) => Err(format!(
+            "color: unknown {field} {n:?} (supported names: 'D65'; or pass an explicit table)."
+        )),
+        IllumJson::Table(tab) => Ok((tab.wavelengths.clone(), tab.values.clone())),
+    }
 }
 
 /// One line per s-against-p demand (retardance, intensity ratio) whose
@@ -2120,7 +2137,9 @@ mod tests {
             }),
             quantity: "Lab".to_string(),
             reference: ReferenceJson::Valid(ColorReference::Triple([60.0, 10.0, -20.0])),
+            reference_illuminant: None,
             distance: "DeltaE2000".to_string(),
+            within: None,
             tolerances: None,
             tolerance: None,
             k_l: 1.0,
@@ -2149,6 +2168,57 @@ mod tests {
             tolerance_floor: 1e-12,
             weight_profiles: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn resolves_and_records_the_white_reference_at_compile() {
+        let mut set = color_set();
+        let t = &mut set.color[0];
+        t.quantity = "uv76".to_string();
+        t.distance = "DeltaUV".to_string();
+        t.reference = ReferenceJson::Other(serde_json::json!("white"));
+        t.illuminant = IllumJson::Name("D65".to_string());
+        t.observer = CmfJson::Name("1931_2deg".to_string());
+        t.wavelength_range = Some([500.0, 520.0]);
+        let spec = compile_merit_spec(&set).unwrap();
+        let d = &spec.color_demands()[0];
+        assert!(d.reference_is_white);
+        let ColorReference::Pair([u, v]) = d.reference else {
+            panic!("expected numeric chromaticity pair");
+        };
+        assert!((u - 0.1978).abs() < 1e-4);
+        assert!((v - 0.4683).abs() < 1e-4);
+        set.color[0].wavelength_range = None;
+        assert_eq!(
+            d.reference,
+            check_color_demand(&set.color[0]).unwrap().reference
+        );
+    }
+
+    #[test]
+    fn a_reference_illuminant_does_not_change_the_sample_white() {
+        let mut t = color_target();
+        t.quantity = "uv76".to_string();
+        t.distance = "DeltaUV".to_string();
+        t.reference = ReferenceJson::Other(serde_json::json!("white"));
+        let original = check_color_demand(&t).unwrap();
+        t.reference_illuminant = Some(IllumJson::Table(IllumTable {
+            wavelengths: vec![500.0, 600.0],
+            values: vec![1.0, 3.0],
+        }));
+        let d = check_color_demand(&t).unwrap();
+        assert_eq!(d.white, original.white);
+        assert_eq!(d.illuminant, original.illuminant);
+        assert_ne!(d.reference, original.reference);
+        let x = 0.10 + 3.0 * 0.11;
+        let y = 0.20 + 3.0 * 0.21;
+        let z = 0.05 + 3.0 * 0.055;
+        let denom = x + 15.0 * y + 3.0 * z;
+        let ColorReference::Pair([u, v]) = d.reference else {
+            panic!("expected numeric chromaticity pair");
+        };
+        assert!((u - 4.0 * x / denom).abs() < 1e-15);
+        assert!((v - 9.0 * y / denom).abs() < 1e-15);
     }
 
     #[test]

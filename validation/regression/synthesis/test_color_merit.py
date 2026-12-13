@@ -86,6 +86,106 @@ def color_sim(wl, row):
   return sim_curves_from_arrays(wl, {"Rs": row}, angles_deg=[0.0])
 
 
+@pytest.mark.parametrize("target", [
+    dict(quantity="uv76", distance="DeltaUV"),
+    dict(quantity="Lab", distance="DeltaAB"),
+    dict(quantity="LCh", distance="DeltaAB"),
+    dict(quantity="Lab", distance="Channels", tolerances=(None, 1.0, 1.0)),
+    dict(quantity="LCh", distance="Channels", tolerances=(None, 1.0, None)),
+    dict(quantity="XyY", distance="Channels", tolerances=(1.0, 1.0, None)),
+    dict(quantity="uv76", distance="Channels"),
+])
+def test_flat_reflector_is_neutral_against_own_white(target):
+  spec = color_spec(reference="white", **target)
+  sim = color_sim(LAM, np.full(LAM.size, 0.43))
+  assert spec.residuals(sim)[0] == pytest.approx(0.0, abs=1e-10)
+
+
+def test_lab_delta_ab_white_equals_sample_chroma():
+  row = 0.43 + 0.27 * np.sin(LAM / 70.0)
+  ev = np.interp(LAM, DLAM, E65)
+  cmf = [v.tolist() for v in (LAM, CX, CY, CZ, ev)]
+  xyz = xyz_oracle(row.tolist(), *cmf)
+  white = xyz_oracle([1.0] * LAM.size, *cmf)
+  _, a, b = C.XYZ_to_Lab(np.array([xyz]), illuminant=white)[0]
+  spec = color_spec(quantity="Lab", reference="white", distance="DeltaAB")
+  assert spec.residuals(color_sim(LAM, row))[0] == pytest.approx(np.hypot(a, b), rel=1e-12)
+
+
+def test_illuminant_a_sample_against_d65_white():
+  cie_a = load_cie_table("CIE", "sds", "CIE_std_illum_A_1nm_S_A.json")
+  ev_a = np.interp(LAM, cie_a["lambda"], cie_a["S_A(lambda)"])
+  ev_d65 = np.interp(LAM, DLAM, E65)
+  cmf = [v.tolist() for v in (LAM, CX, CY, CZ)]
+
+  def xyz_white(ev):
+    return xyz_oracle([1.0] * LAM.size, *cmf, ev.tolist())
+
+  def uv_of(xyz):
+    x, y, z = xyz
+    return np.array([4.0 * x, 9.0 * y]) / (x + 15.0 * y + 3.0 * z)
+
+  white_a = xyz_white(ev_a)
+  white_d65 = xyz_white(ev_d65)
+  uvd65 = uv_of(white_d65)
+  np.testing.assert_allclose(uvd65, [0.1978, 0.4683], rtol=0.0, atol=1e-4)
+  table_a = {"wavelengths": LAM, "values": ev_a}
+  table_d65 = {"wavelengths": LAM, "values": ev_d65}
+  expected_uv = np.linalg.norm(uv_of(white_a) - uvd65)
+  sim = color_sim(LAM, np.full(LAM.size, 0.42))
+  for source in ("D65", table_d65):
+    spec = color_spec(quantity="uv76", reference="white", distance="DeltaUV",
+                      illuminant=table_a, reference_illuminant=source)
+    assert spec.residuals(sim)[0] == pytest.approx(expected_uv, rel=1e-12)
+  expected_xy = np.linalg.norm(np.array(xyy_of(white_a)[:2]) - xyy_of(white_d65)[:2])
+  xy = color_spec(quantity="XyY", reference="white", distance="Channels",
+                  tolerances=(1.0, 1.0, None), illuminant=table_a, reference_illuminant="D65")
+  assert xy.residuals(sim)[0] == pytest.approx(expected_xy, rel=1e-12)
+
+
+@pytest.mark.parametrize("quantity,reference,distance", [
+    ("Lab", (62.0, 18.0, -34.0), "DeltaE76"),
+    ("Lab", (62.0, 18.0, -34.0), "DeltaE2000"),
+    ("Lab", "white", "DeltaAB"),
+    ("uv76", (0.18, 0.49), "DeltaUV"),
+])
+def test_within_radius_residual_and_gradient(quantity, reference, distance):
+  wl = np.arange(400.0, 701.0, 10.0)
+  angles = np.array([0.0])
+  row = 0.5 + 0.2 * np.sin((wl - wl[0]) / 30.0)
+  kwargs = dict(quantity=quantity, reference=reference, distance=distance,
+                tolerance=0.25, weight=4.0)
+  sim = color_sim(wl, row)
+  baseline = color_spec(**kwargs)
+  plain = baseline.residuals(sim)[0]
+  d = plain * kwargs["tolerance"] / np.sqrt(kwargs["weight"])
+  assert d > 0.0
+
+  def fold_grad(spec):
+    return np.asarray(build_needle_targets(spec, wl, sim, angles_deg=angles)["s"]["grads_r"]) / 2.0
+
+  zero = color_spec(**kwargs, within=0.0)
+  assert zero.residuals(sim).tobytes() == baseline.residuals(sim).tobytes()
+  assert fold_grad(zero).tobytes() == fold_grad(baseline).tobytes()
+
+  inside = color_spec(**kwargs, within=1.01 * d)
+  assert inside.residuals(sim)[0].hex() == float(0.0).hex()
+  assert fold_grad(inside).tobytes() == np.zeros(wl.size).tobytes()
+
+  radius = 0.55 * d
+  outside = color_spec(**kwargs, within=radius)
+  want = 2.0 * (d - radius) / kwargs["tolerance"]
+  assert outside.residuals(sim)[0] == pytest.approx(want, rel=1e-13)
+  assert outside.merit(sim, 1e6) == pytest.approx(want**2, rel=1e-13)
+  fd = np.empty(wl.size)
+  for i in range(wl.size):
+    plus, minus = row.copy(), row.copy()
+    plus[i] += 1e-5
+    minus[i] -= 1e-5
+    fd[i] = (outside.merit(color_sim(wl, plus), 1e6) - outside.merit(color_sim(wl, minus), 1e6)) / 2e-5
+  np.testing.assert_allclose(fold_grad(outside), fd, rtol=2e-6, atol=1e-7)
+
+
 def test_uv76_delta_uv_matches_the_d65_chromaticity():
   wl, x, y, z, _, ev = window(360.0, 830.0)
   row = np.ones(wl.size)
