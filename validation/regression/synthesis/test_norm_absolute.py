@@ -108,6 +108,34 @@ def test_explicit_linear_retains_relative_nonnegative_scaling():
     assert e["norm_factor"] == pytest.approx(1 / level, rel=1e-15)
 
 
+@pytest.mark.parametrize("label", ["S1R", "DiattR", "RatioR"])
+@pytest.mark.parametrize("angular", [False, True])
+def test_auto_relative_linear_floor_at_both_doors(label, angular):
+  kw = dict(polarization="u", spectral=label, kind="e")
+  if label == "S1R":
+    kw["stokes_input"] = (1.0, 0.0, 0.0)
+
+  def target(level, mode):
+    if angular:
+      return AngularTarget(550.0, np.array([level]), np.array([0.005]),
+                           angles_deg=np.array([45.0]), normalization_mode=mode, **kw)
+    return SpectralTarget(WL[:1], np.array([level]), np.array([0.005]),
+                          angle_deg=45.0, normalization_mode=mode, **kw)
+
+  for level in (0.0, 1e-15, np.nextafter(1e-12, 0.0)):
+    c = collect(target(level, "auto"))
+    for fn in (c.build_weaver, lambda: build_merit_spec(c)):
+      with pytest.raises(ValueError, match=r'"auto".*mean magnitude >= 1e-12.*"absolute"'):
+        fn()
+    c = collect(target(level, "absolute"))
+    assert c.build_weaver().export_entries()[0]["norm_factor"] == 1.0
+    build_merit_spec(c)
+
+  c = collect(target(1e-12, "auto"))
+  assert c.build_weaver().export_entries()[0]["norm_factor"] == 1e12
+  build_merit_spec(c)
+
+
 @pytest.mark.parametrize("last", [1.0, 1.001, 1.1])
 def test_signed_stokes_table_scales_by_mean_magnitude(last):
   values = np.array([-1.0, -1.0, 1.0, last])

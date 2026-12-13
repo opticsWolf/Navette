@@ -124,7 +124,8 @@ def _scores(make, stack) -> bool:
 def _spectral(sp, pol, phase, q=None):
   from navette.spectralweave.target import SpectralTarget
   return lambda: SpectralTarget(WL, np.zeros(WL.size), np.full(WL.size, 0.1), pol, sp,
-                        kind="e", angle_deg=float(ANG[0]), phase=phase, stokes_input=q)
+                        kind="e", angle_deg=float(ANG[0]), phase=phase, stokes_input=q,
+                        normalization_mode="absolute")
 
 
 def _color(curve):

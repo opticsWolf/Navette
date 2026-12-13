@@ -112,10 +112,12 @@ curves still use log. Set `normalization_mode="linear"` to retain relative
 weighting for a non-negative curve. At R = 0.0045 this gives a raw window
 of ±2.25e-5.
 
-Explicit `linear` requires a mean magnitude of at least `1e-12`. This
-floor rejects numerical noise while allowing optical levels such as
-`1e-4` stopbands. Use `absolute` for curves below the floor. Explicit
-`linear` on R/T/A/RB/TB/AB issues a `UserWarning` on both build paths
+Relative linear normalization requires a mean magnitude of at least
+`1e-12`, whether explicitly requested or selected by `auto` for a
+label outside R/T/A/RB/TB/AB. This floor rejects numerical noise while
+allowing optical levels such as `1e-4` stopbands. Use `absolute` for
+curves below the floor, including all-zero Stokes or diattenuation
+targets. Explicit `linear` on R/T/A/RB/TB/AB issues a `UserWarning` on both build paths
 when the factor exceeds 20 (mean magnitude below 0.05).
 `build_merit_spec()` skips this warning for `phase=True` demands
 because compilation drops their factor. Both paths reject unknown modes.
@@ -132,8 +134,7 @@ Resolution scope and guards:
   absolute deviations differently per point).
 - **Mean magnitude** (linear): a signed curve such as
   S1R = [-1, -1, 1, 1.001] has mean magnitude 1.00025 and
-  nf ≈ 0.99975. An all-zero curve uses nf = 1 if linear was selected
-  implicitly.
+  nf ≈ 0.99975.
 - **~= 1 guard** (log): all-$|log| \approx 0$ data (values ~= 1) falls
   back to raw log scale for the same reason.
 - Tolerance floor (`tolerance_floor`, default 1e-12) clamps near-zero

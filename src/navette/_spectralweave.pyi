@@ -138,7 +138,8 @@ class TargetWeaver:
     positive curves with max/min ≥ 100. Its fallback is absolute for
     R/T/A/RB/TB/AB and linear for other quantities. Absolute exports as
     linear with a unit factor. Relative linear scaling uses the mean
-    absolute value, and explicit linear requires it to be at least 1e-12.
+    absolute value and requires it to be at least 1e-12, including when
+    auto selects relative linear scaling. Use absolute below that floor.
     """
 
     def __init__(self, cache_size: int = ..., tolerance_floor: float = ...) -> None: ...

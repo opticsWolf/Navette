@@ -12,7 +12,9 @@ All notable changes to Navette are recorded here. Work items reference
 - `normalization_mode="auto"` now uses raw tolerances for R/T/A/RB/TB/AB
   unless the positive curve spans at least 100× and selects log. Set
   `normalization_mode="linear"` to retain relative weighting.
-- Explicit `linear` refuses mean target magnitudes below `1e-12`.
+- Relative linear normalization refuses mean target magnitudes below
+  `1e-12`, including all-zero curves. This applies to explicit `linear`
+  and when `auto` selects relative linear for labels outside R/T/A/RB/TB/AB.
   Use `normalization_mode="absolute"` for raw tolerances at those levels.
 - Relative linear normalization uses the mean absolute target value.
   Opposite signs on Stokes and diattenuation curves no longer cancel

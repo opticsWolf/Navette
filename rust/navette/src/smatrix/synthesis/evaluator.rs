@@ -2682,6 +2682,7 @@ mod tests {
                                     "wavelengths": WLS, "values": zeros, "tolerances": ones,
                                     "angle_deg": angle_deg, "polarization": "u",
                                     "spectral": label, "stokes_input": input,
+                                    "normalization_mode": "absolute",
                                 }],
                             }))
                             .unwrap();

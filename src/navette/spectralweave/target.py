@@ -133,11 +133,13 @@ class SpectralTarget:
     Relative linear scaling uses one mean absolute value for the whole
     curve. For R = 0.0045, explicit ``"linear"`` reads
     ``tolerances=0.005`` as ±2.25e-5 raw R. The fallback ``r`` box
-    uses that same window. Explicit ``"linear"`` requires a mean
-    magnitude of at least 1e-12 and issues a ``UserWarning`` for a
-    bounded intensity below 0.05. Use ``"absolute"`` for raw units at any
-    level. Log tolerances are relative to the mean absolute log magnitude,
-    and phase tolerances are in radians. See
+    uses that same window. Relative linear scaling requires a mean
+    magnitude of at least 1e-12, including when ``"auto"`` selects it
+    for a quantity outside R/T/A/RB/TB/AB. Use ``"absolute"`` for
+    curves below the floor, including zero-valued Stokes targets.
+    Explicit ``"linear"`` issues a ``UserWarning`` for a bounded
+    intensity below 0.05. Log tolerances are relative to the mean absolute
+    log magnitude, and phase tolerances are in radians. See
     ``docs/spectralweave-target-kinds.md``.
     ``weight`` multiplies the target's merit sum (default 1; relative
     importance across targets — the 200-pt vs 10-pt density question).

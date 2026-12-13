@@ -115,7 +115,7 @@ pub(crate) fn is_stokes_label(spectral: &str) -> bool {
 /// than the number written.
 pub const TIGHT_NF: f64 = 20.0;
 
-// Keep explicit relative scaling well below useful optical levels (e.g. 1e-4
+// Keep relative scaling well below useful optical levels (e.g. 1e-4
 // stopbands), but reject scales at round-off level such as 1e-15.
 const NORM_FLOOR: f64 = 1e-12;
 
@@ -215,8 +215,8 @@ impl TargetWeaver {
     ///
     /// `absolute` is `linear` with `nf = 1`. `spectral` is the curve's
     /// label; a bounded intensity (R, T, A, RB, TB, AB) requested as
-    /// `linear` with `nf >` [`TIGHT_NF`] comes back `tightened`. Explicit
-    /// `linear` requires a mean magnitude of at least `1e-12`. Any string
+    /// `linear` with `nf >` [`TIGHT_NF`] comes back `tightened`. Relative
+    /// linear scaling requires a mean magnitude of at least `1e-12`. Any string
     /// outside [`NORM_MODES`] reads as `auto`; intake refuses those first
     /// ([`check_norm_mode`]).
     pub fn resolve_norm(
@@ -260,11 +260,12 @@ impl TargetWeaver {
         let norm_factor = if absolute {
             1.0
         } else {
-            let scale = abs_sum / raw_targets.len() as f64;
-            if mode_str == "linear" && (scale < NORM_FLOOR || raw_targets.is_empty()) {
+            let scale = abs_sum / raw_targets.len().max(1) as f64;
+            if resolved_mode == ResolvedNormMode::Linear && scale < NORM_FLOOR {
                 return Err(format!(
-                    "{spectral}: normalization_mode=\"linear\" requires mean magnitude >= \
-                     {NORM_FLOOR:e}; use normalization_mode=\"absolute\" for raw units"
+                    "{spectral}: normalization_mode={mode_str:?} resolved to relative linear, \
+                     which requires mean magnitude >= {NORM_FLOOR:e} (got {scale:e}); \
+                     use normalization_mode=\"absolute\" for raw units"
                 ));
             }
             Self::norm_factor_for(resolved_mode, raw_targets, scale)
@@ -278,9 +279,8 @@ impl TargetWeaver {
     }
 
     /// Normalization factor for a resolved mode (see `resolve_norm`).
-    /// Linear scales by the mean magnitude and keeps raw scale for a zero
-    /// curve when linear was selected implicitly. Log falls back to raw log
-    /// scale on ~= 1 data.
+    /// Linear scales by the mean magnitude. Log falls back to raw log scale
+    /// on ~= 1 data.
     fn norm_factor_for(resolved_mode: ResolvedNormMode, raw_targets: &[f64], scale: f64) -> f64 {
         match resolved_mode {
             ResolvedNormMode::Phase | ResolvedNormMode::Complex => 1.0,
@@ -485,6 +485,35 @@ mod tests {
         }
         let r = TargetWeaver::resolve_norm(&[NORM_FLOOR], "linear", "R").unwrap();
         assert_eq!(r.norm_factor, 1.0 / NORM_FLOOR);
+    }
+
+    #[test]
+    fn auto_relative_linear_uses_the_same_floor_as_explicit_linear() {
+        // Dispersion uses phase when forced by the high-level target API.
+        // This exercises its label when passed to the resolver as auto.
+        for label in ["S1R", "DiattR", "RatioR", "GDDR"] {
+            for level in [0.0, 1e-15, NORM_FLOOR.next_down()] {
+                for mode in ["auto", "linear"] {
+                    let err = TargetWeaver::resolve_norm(&[level], mode, label).unwrap_err();
+                    assert!(err.contains(&format!("normalization_mode={mode:?}")));
+                    assert!(err.contains("mean magnitude >= 1e-12"), "{err}");
+                    assert!(err.contains(&format!("(got {level:e})")), "{err}");
+                    assert!(err.contains("normalization_mode=\"absolute\""), "{err}");
+                }
+                let absolute = TargetWeaver::resolve_norm(&[level], "absolute", label).unwrap();
+                assert_eq!(
+                    (absolute.mode, absolute.norm_factor),
+                    (ResolvedNormMode::Linear, 1.0)
+                );
+            }
+            let auto = TargetWeaver::resolve_norm(&[NORM_FLOOR], "auto", label).unwrap();
+            let linear = TargetWeaver::resolve_norm(&[NORM_FLOOR], "linear", label).unwrap();
+            assert_eq!(auto, linear, "{label}");
+            assert_eq!(
+                (auto.mode, auto.norm_factor),
+                (ResolvedNormMode::Linear, 1.0 / NORM_FLOOR)
+            );
+        }
     }
 
     #[test]
