@@ -76,6 +76,8 @@ pub enum ColorDistance {
     Channels,
     DeltaUV,
     DeltaAB,
+    /// Euclidean CIE 1931 x, y distance; needs quantity `XyY` (Y ignored).
+    DeltaXY,
 }
 
 /// One scale shared by all channels, or one scale per channel. A `None`
@@ -298,6 +300,9 @@ impl ColorDemand {
         match (quantity, distance) {
             (q, ColorDistance::DeltaUV) if q != ColorQuantity::Uv76 => {
                 return Err("color: distance 'DeltaUV' needs quantity 'uv76'.".to_string());
+            }
+            (q, ColorDistance::DeltaXY) if q != ColorQuantity::XyY => {
+                return Err("color: distance 'DeltaXY' needs quantity 'XyY'.".to_string());
             }
             (q, ColorDistance::DeltaAB)
                 if !matches!(q, ColorQuantity::Lab | ColorQuantity::LCh) =>
@@ -950,6 +955,24 @@ fn objective_of_xyz(demand: &ColorDemand, xyz: &[f64; 3]) -> Result<f64, String>
         ColorDistance::DeltaUV => {
             Err("color: distance 'DeltaUV' needs quantity 'uv76'.".to_string())
         }
+        ColorDistance::DeltaXY => {
+            if demand.quantity != ColorQuantity::XyY {
+                return Err("color: distance 'DeltaXY' needs quantity 'XyY'.".to_string());
+            }
+            let ColorReference::Triple(t) = &demand.reference else {
+                return Err("color: quantity 'XyY' needs a [3] triple reference.".to_string());
+            };
+            // xyz_to_xyy maps black to (0, 0): chromaticity is undefined
+            // there, so refuse it as uv76 does instead of scoring a fake point.
+            let sum = xyz[0] + xyz[1] + xyz[2];
+            if !sum.is_finite() || sum <= 1e-12 {
+                return Err(
+                    "color: degenerate XYZ in xy map (X + Y + Z must be finite and > 1e-12)."
+                        .to_string(),
+                );
+            }
+            Ok(distance_objective(demand, (c[0] - t[0]).hypot(c[1] - t[1])))
+        }
     }
 }
 
@@ -1149,6 +1172,44 @@ mod tests {
     }
 
     #[test]
+    fn delta_xy_is_euclidean_in_xy_and_ignores_reference_y() {
+        let s: f64 = REF_WHITE_D65.iter().sum();
+        let (x, y) = (REF_WHITE_D65[0] / s, REF_WHITE_D65[1] / s);
+        let d = toy_metric(
+            ColorQuantity::XyY,
+            ColorReference::Triple([x + 0.03, y - 0.04, 123.0]),
+            ColorDistance::DeltaXY,
+        )
+        .unwrap()
+        .with_metric_options(None, Some(0.1), [1.0; 3])
+        .unwrap();
+        // |(0.03, -0.04)| = 0.05; weight * (0.05 / 0.1)^2 at any brightness.
+        for scale in [1.0, 0.02] {
+            let xyz = REF_WHITE_D65.map(|v| v * scale);
+            let f = objective_of_xyz(&d, &xyz).unwrap();
+            assert!((f - 0.25 * d.weight).abs() < 1e-12, "{f}");
+        }
+        assert!(
+            objective_of_xyz(&d, &[0.0; 3])
+                .unwrap_err()
+                .contains("degenerate XYZ in xy")
+        );
+        assert!(
+            d.with_metric_options(
+                Some(&ColorTolerances::PerChannel(vec![
+                    Some(1.0),
+                    Some(1.0),
+                    None
+                ])),
+                None,
+                [1.0; 3]
+            )
+            .unwrap_err()
+            .contains("scalar 'tolerance'")
+        );
+    }
+
+    #[test]
     fn delta_ab_ignores_lab_lightness_in_lab_and_lch() {
         use crate::color::common::lab_to_xyz;
         let d_lab = toy_metric(
@@ -1180,8 +1241,8 @@ mod tests {
 
     #[test]
     fn color_metric_options_refuse_incompatible_inputs() {
-        use ColorDistance::{Channels, DeltaAB, DeltaE76, DeltaUV};
-        use ColorQuantity::{Lab, Uv76};
+        use ColorDistance::{Channels, DeltaAB, DeltaE76, DeltaUV, DeltaXY};
+        use ColorQuantity::{Lab, Uv76, XyY};
         let lab = ColorReference::Triple([60.0, 10.0, -20.0]);
         let uv = ColorReference::Pair([0.2, 0.47]);
         assert!(
@@ -1189,6 +1250,17 @@ mod tests {
                 .unwrap_err()
                 .contains("uv76")
         );
+        assert!(
+            toy_metric(Lab, lab.clone(), DeltaXY)
+                .unwrap_err()
+                .contains("needs quantity 'XyY'")
+        );
+        assert!(
+            toy_metric(Uv76, uv.clone(), DeltaXY)
+                .unwrap_err()
+                .contains("needs quantity 'XyY'")
+        );
+        toy_metric(XyY, ColorReference::Triple([0.3, 0.3, 0.5]), DeltaXY).unwrap();
         assert!(
             toy_metric(Uv76, uv.clone(), DeltaAB)
                 .unwrap_err()
@@ -1230,7 +1302,7 @@ mod tests {
 
     #[test]
     fn new_color_metric_gradients_match_full_spectrum_finite_differences() {
-        use ColorDistance::{Channels, DeltaAB, DeltaE2000, DeltaUV};
+        use ColorDistance::{Channels, DeltaAB, DeltaE2000, DeltaUV, DeltaXY};
         use ColorQuantity::{Lab, Uv76, XyY};
         let lab = ColorReference::Triple([50.0, 12.0, -20.0]);
         let mask = ColorTolerances::PerChannel(vec![Some(0.02), Some(0.04), None]);
@@ -1253,6 +1325,14 @@ mod tests {
                 Channels,
                 Some(&mask),
                 None,
+                [1.0; 3],
+            ),
+            (
+                XyY,
+                ColorReference::Triple([0.3, 0.4, 0.9]),
+                DeltaXY,
+                None,
+                Some(0.02),
                 [1.0; 3],
             ),
         ] {

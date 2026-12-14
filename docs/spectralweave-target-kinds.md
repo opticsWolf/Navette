@@ -657,7 +657,8 @@ quantity × distance × weight. The defaults are `"D65"` and `"1931_2deg"`.
 
 - **Quantities and distances:** `Channels` works with every quantity.
   `DeltaE2000`, `DeltaE76` and `DeltaAB` require `Lab` or `LCh`
-  and measure distance in Lab. `DeltaUV` requires `uv76`.
+  and measure distance in Lab. `DeltaUV` requires `uv76`. `DeltaXY`
+  requires `XyY` and ignores Y.
   `Y` and `Yellow` take a scalar reference. `DomWl`, `White`
   and `uv76` take pairs. The other quantities take triples. Lab uses
   the demand illuminant's own white, computed from the native tables.
@@ -716,13 +717,17 @@ quantity × distance × weight. The defaults are `"D65"` and `"1931_2deg"`.
 `uv76` gives the CIE 1976 u′, v′ chromaticity coordinates
 $u′ = 4X/(X+15Y+3Z)$ and $v′ = 9Y/(X+15Y+3Z)$. It requires a finite
 denominator greater than `1e-12`. `DeltaUV` measures Euclidean distance
-from the target pair. `DeltaAB` measures $\sqrt{(a^* - a_t^*)^2 +
+from the target pair. `DeltaXY` measures $\sqrt{(x - x_t)^2 + (y - y_t)^2}$
+on `XyY`. The reference's Y is ignored, and a sample with
+$X + Y + Z \le 10^{-12}$ is refused because black has no chromaticity.
+`DeltaAB` measures $\sqrt{(a^* - a_t^*)^2 +
 (b^* - b_t^*)^2}$ in Lab, converting LCh references to Lab first.
 
 | Distance | Lightness dependence | Notes |
 |---|---|---|
 | `uv76` with `DeltaUV` | Invariant to brightness scaling | CIE 1976 u′v′ is more perceptually even than xy. |
-| `XyY` with equal x/y tolerances and Y ignored | Invariant to brightness scaling | Euclidean Δxy weights visibly different errors unevenly across the diagram. |
+| `XyY` with `DeltaXY` | Invariant to brightness scaling | A single xy radius, for specs written in x, y. Euclidean Δxy weights visibly different errors unevenly across the diagram. |
+| `XyY` with equal x/y tolerances and Y ignored | Invariant to brightness scaling | Scores x and y as separate channels: a box, not a circle, and no `within`. |
 | `Lab` or `LCh` with `DeltaAB` | Omits the L* difference | a* and b* shrink at low lightness even at fixed chromaticity. An AR reflection near 0.5% has L* around 4–5. |
 | `DeltaE2000` with large `kL` | Downweights the ΔL* term | The chroma and hue terms still depend on the Lab coordinates. |
 
@@ -738,7 +743,7 @@ it came from a white point.
 | `Lab` | Neutral Lab with a* = b* = 0. Use `DeltaAB` or `Channels` with L* ignored. |
 | `LCh` | Neutral LCh with C* = 0. Use `DeltaAB` or `Channels` with both lightness and hue ignored. Hue is undefined at zero chroma. |
 | `uv76` | The white's u′, v′ chromaticity pair. |
-| `XyY` | The white's x, y chromaticity. Use `Channels` with Y ignored. |
+| `XyY` | The white's x, y chromaticity. Use `DeltaXY`, or `Channels` with Y ignored. |
 
 Other quantities require numeric references. Lab and LCh store a white
 lightness of 100 for reporting, and the supported distances and masks
@@ -748,7 +753,7 @@ exclude it. For `uv76` and `XyY` white references, optional
 the chromaticity reference while the sample continues to use the demand
 illuminant. Lab and LCh use the demand white for their coordinates.
 
-`within=r` accepts a finite nonnegative radius for `DeltaUV`, `DeltaAB`,
+`within=r` accepts a finite nonnegative radius for `DeltaUV`, `DeltaXY`, `DeltaAB`,
 `DeltaE76` and `DeltaE2000`. The cost is
 `weight * (max(0, distance - r) / tolerance)^2`. Inside the radius and
 at its edge, both cost and gradient are zero. Slightly outside, a

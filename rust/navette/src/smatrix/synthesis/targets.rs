@@ -901,9 +901,10 @@ pub fn check_color_demand(t: &ColorTargetJson) -> Result<ColorDemand, String> {
         "Channels" => ColorDistance::Channels,
         "DeltaUV" => ColorDistance::DeltaUV,
         "DeltaAB" => ColorDistance::DeltaAB,
+        "DeltaXY" => ColorDistance::DeltaXY,
         d => {
             return Err(format!(
-                "color: unknown distance {d:?} (one of 'DeltaE2000'|'DeltaE76'|'Channels'|'DeltaUV'|'DeltaAB')."
+                "color: unknown distance {d:?} (one of 'DeltaE2000'|'DeltaE76'|'Channels'|'DeltaUV'|'DeltaAB'|'DeltaXY')."
             ));
         }
     };

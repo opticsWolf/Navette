@@ -37,10 +37,16 @@ def test_construction_refusals_mirror_native():
   # Defaults construct clean.
   ColorTarget()
   ColorTarget(quantity="XyY", reference=(0.3, 0.3, 0.5), distance="Channels")
+  ColorTarget(quantity="XyY", reference=(0.3, 0.3, 0.5), distance="DeltaXY", within=0.004)
+  ColorTarget(quantity="XyY", reference="white", distance="DeltaXY", reference_illuminant="D65")
 
 
 @pytest.mark.parametrize("kwargs,message", [
     (dict(distance="DeltaUV"), "needs quantity 'uv76'"),
+    (dict(distance="DeltaXY"), "needs quantity 'XyY'"),
+    (dict(quantity="uv76", reference=[0.2, 0.5], distance="DeltaXY"), "needs quantity 'XyY'"),
+    (dict(quantity="XyY", reference=(0.3, 0.3, 0.5), distance="DeltaXY",
+          tolerances=(1.0, 1.0, None)), "use scalar 'tolerance'"),
     (dict(quantity="uv76", reference=[0.2, 0.5], distance="DeltaAB"), "needs quantity 'Lab' or 'LCh'"),
     (dict(quantity="uv76", reference=[0.2, 0.5]), "takes 'DeltaUV' or 'Channels'"),
     (dict(quantity="uv76", distance="DeltaUV"), "pair reference"),

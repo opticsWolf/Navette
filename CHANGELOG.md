@@ -5,6 +5,22 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.12.2] - the DeltaXY color distance
+
+0.12.2 adds one color-target distance. Existing targets and results
+are unchanged.
+
+### Added
+
+- **`DeltaXY` color distance.** `ColorTarget(quantity="XyY",
+  distance="DeltaXY")` scores the Euclidean CIE 1931 x, y distance from
+  the reference and ignores Y on both sides, so the result does not
+  change with brightness. It takes a scalar `tolerance`, a `within`
+  radius and `reference="white"` (with `reference_illuminant`), like
+  `DeltaUV`. Black samples are refused because they have no chromaticity.
+  Before, x, y targets had to use `Channels` with Y ignored, which scores
+  each axis separately and cannot take a radius.
+
 ## [0.12.1] - the two result-changing speed-ups
 
 0.12.1 adds the two performance patches that 0.12.0 left out because
