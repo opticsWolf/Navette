@@ -93,6 +93,7 @@ def color_sim(wl, row):
     dict(quantity="Lab", distance="Channels", tolerances=(None, 1.0, 1.0)),
     dict(quantity="LCh", distance="Channels", tolerances=(None, 1.0, None)),
     dict(quantity="XyY", distance="Channels", tolerances=(1.0, 1.0, None)),
+    dict(quantity="XyY", distance="DeltaXY"),
     dict(quantity="uv76", distance="Channels"),
 ])
 def test_flat_reflector_is_neutral_against_own_white(target):
@@ -141,6 +142,9 @@ def test_illuminant_a_sample_against_d65_white():
   xy = color_spec(quantity="XyY", reference="white", distance="Channels",
                   tolerances=(1.0, 1.0, None), illuminant=table_a, reference_illuminant="D65")
   assert xy.residuals(sim)[0] == pytest.approx(expected_xy, rel=1e-12)
+  delta_xy = color_spec(quantity="XyY", reference="white", distance="DeltaXY",
+                        illuminant=table_a, reference_illuminant="D65")
+  assert delta_xy.residuals(sim)[0] == pytest.approx(expected_xy, rel=1e-12)
 
 
 @pytest.mark.parametrize("quantity,reference,distance", [
@@ -148,6 +152,7 @@ def test_illuminant_a_sample_against_d65_white():
     ("Lab", (62.0, 18.0, -34.0), "DeltaE2000"),
     ("Lab", "white", "DeltaAB"),
     ("uv76", (0.18, 0.49), "DeltaUV"),
+    ("XyY", (0.28, 0.36, 0.5), "DeltaXY"),
 ])
 def test_within_radius_residual_and_gradient(quantity, reference, distance):
   wl = np.arange(400.0, 701.0, 10.0)
@@ -203,6 +208,22 @@ def test_uv76_delta_uv_matches_the_d65_chromaticity():
     spec.residuals(color_sim(wl, 0.0 * row))
 
 
+def test_xyy_delta_xy_matches_the_xy_oracle_and_ignores_y():
+  wl, x, y, z, _, ev = window(400.0, 700.0)
+  row = 0.5 + 0.3 * np.sin((wl - 400.0) / 300.0 * np.pi)
+  xyz = xyz_oracle(row.tolist(), wl.tolist(), x.tolist(), y.tolist(), z.tolist(), ev.tolist())
+  xy = np.array(xyy_of(xyz)[:2])
+  ref = (0.30, 0.36)
+  want = 2.0 * np.linalg.norm(xy - ref) / 0.02
+  for big_y in (0.1, 50.0):
+    spec = color_spec(quantity="XyY", reference=(*ref, big_y), distance="DeltaXY",
+                      tolerance=0.02, weight=4.0)
+    assert spec.residuals(color_sim(wl, row))[0] == pytest.approx(want, rel=1e-12)
+    assert spec.residuals(color_sim(wl, 0.4 * row))[0] == pytest.approx(want, rel=1e-12)
+  with pytest.raises(ValueError, match="degenerate XYZ in xy"):
+    spec.residuals(color_sim(wl, 0.0 * row))
+
+
 def test_delta_ab_ignores_reference_lightness_and_lch_matches_lab():
   wl = np.arange(400.0, 701.0)
   sim = color_sim(wl, 0.6 + 0.12 * np.cos(wl / 31.0))
@@ -255,6 +276,7 @@ def test_channel_tolerances_for_scalar_pair_and_ignored_luminance():
     dict(reference=(62.0, 18.0, -34.0), distance="DeltaE2000", kL=1e6),
     dict(quantity="XyY", reference=(0.3, 0.4, 0.5), distance="Channels",
          tolerances=(0.02, 0.03, None)),
+    dict(quantity="XyY", reference=(0.3, 0.4, 0.5), distance="DeltaXY", tolerance=0.02),
 ])
 def test_new_color_needle_buckets_match_full_merit_finite_differences(target):
   wl = np.arange(400.0, 701.0, 10.0)
