@@ -313,7 +313,8 @@ class AngularTarget:
 
 ColorQuantity = Literal["Lab", "XyY", "LCh", "Oklab", "Y", "DomWl", "sRGB", "Luv", "XYZ",
                         "Din99", "White", "Yellow", "uv76"]
-ColorDistance = Literal["DeltaE2000", "DeltaE76", "Channels", "DeltaUV", "DeltaAB"]
+ColorDistance = Literal["DeltaE2000", "DeltaE76", "Channels", "DeltaUV", "DeltaAB",
+                        "DeltaXY"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -342,7 +343,9 @@ class ColorTarget:
     remain active, and omitted tolerances default to 1.
 
     ``DeltaUV`` measures Euclidean distance in ``uv76`` and is
-    invariant to brightness scaling. ``DeltaAB`` compares Lab a*, b*
+    invariant to brightness scaling. ``DeltaXY`` does the same in CIE
+    1931 x, y for ``XyY`` (the reference's Y is ignored); u′v′ is the
+    more perceptually even choice. ``DeltaAB`` compares Lab a*, b*
     directly (including when the reference is LCh). Lab chroma can still
     vary with lightness. ``DeltaE76`` and ``DeltaE2000`` also take Lab
     or LCh. Each named distance accepts a positive finite scalar
