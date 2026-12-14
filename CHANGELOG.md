@@ -5,7 +5,10 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
-## [Unreleased]
+## [0.12.2] - the DeltaXY color distance
+
+0.12.2 adds one color-target distance. Existing targets and results
+are unchanged.
 
 ### Added
 
