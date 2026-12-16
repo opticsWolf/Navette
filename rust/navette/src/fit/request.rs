@@ -1013,6 +1013,64 @@ mod tests {
     }
 
     #[test]
+    fn request_from_value_matches_request_from_json() {
+        let text = program(json!({
+            "data": data(vec![0.1; 41]),
+            "parameters": [{"addr": "layer[main:0].thickness", "lb": 50.0, "ub": 120.0}],
+        }));
+        let from_json = request_from_json(&text).unwrap();
+        let from_value = request_from_value(serde_json::from_str(&text).unwrap()).unwrap();
+        let run = |req: FitRequest| {
+            let report = evaluate(&req.problem).unwrap();
+            program_reply(&req, None, &report, None).unwrap()
+        };
+        assert_eq!(run(from_json), run(from_value));
+    }
+
+    #[test]
+    fn hoisted_wavelengths_supply_the_material_grid() {
+        let mut raw = parse_request(&program(json!({
+            "wavelengths": [620.0, 660.0, 680.0],
+            "data": [{"id": "R", "channel": "Rs", "angle_deg": 8.0,
+                      "values": [0.1, 0.1, 0.1], "sigma": 1.0}],
+            "nk_data": [{"id": "n", "material": "TiO2", "wavelengths": [630.0, 650.0],
+                         "columns": [{"quantity": "n", "values": [2.2, 2.2], "sigma": 1.0}]}],
+            "parameters": [],
+        })))
+        .unwrap();
+        fill_fit_wavelengths(&mut raw).unwrap();
+        assert_eq!(data_grid(&raw), [620.0, 630.0, 650.0, 660.0, 680.0]);
+        let req = request_from_value(raw).unwrap();
+        assert_eq!(req.problem.data[0].wavelengths, [620.0, 660.0, 680.0]);
+        assert_eq!(req.problem.nk_data[0].wavelengths, [630.0, 650.0]);
+    }
+
+    #[test]
+    fn both_curve_payloads_represent_nonfinite_simulation_as_nan() {
+        // The fit rejects non-finite residuals before emitting any reply.
+        // Exercise the common curve serializer with a non-finite simulation.
+        let samples = [-f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0];
+        let mut meta = json!({});
+        let mut pool = Vec::new();
+        for sink in [None, Some(&mut pool)] {
+            curve_payload(
+                &mut meta,
+                &[0, 1, 2, 3],
+                samples.to_vec(),
+                &[500.0; 4],
+                &[0.1; 4],
+                |_| 1.0,
+                sink,
+            );
+        }
+        assert_eq!(meta["simulated"], json!([null, null, null, -0.0]));
+        assert_eq!(
+            pool[0].0.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            [f64::NAN, f64::NAN, f64::NAN, -0.0].map(f64::to_bits)
+        );
+    }
+
+    #[test]
     fn select_expands_and_skips_named_addresses() {
         let text = program(json!({
             "data": data(vec![0.1; 41]),
