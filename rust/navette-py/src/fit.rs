@@ -2,11 +2,12 @@
 //! `_fit`: the fit engine's JSON doors (`navette::fit::doors`,
 //! `navette::fit::request`) for `navette.fit`.
 //!
-//! Every door takes JSON text and returns JSON text; the Python package
+//! Fit and evaluate can also carry arrays in NumPy pools. The Python package
 //! owns the dataclasses on either side. The GIL is released while a fit
 //! runs; a progress callback re-acquires it per event, and an exception
 //! raised in it stops the fit with that message.
 
+use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -15,7 +16,7 @@ use navette::fit::doors::{
     benchmark_json, conventions_json, fit_dispersion_json, from_solver_json, generate_json,
     table_to_model_json, to_solver_json, tournament_json, truth_json,
 };
-use navette::fit::request::{evaluate_program, fit_program};
+use navette::fit::request::{self, evaluate_program, fit_program};
 use navette::fit::{Progress, Watcher, DEFAULT_ORDERING_CAP};
 
 fn text(v: Result<serde_json::Value, String>) -> PyResult<String> {
@@ -59,6 +60,17 @@ fn event<'py>(py: Python<'py>, p: &Progress) -> PyResult<Bound<'py, PyDict>> {
     Ok(d)
 }
 
+fn watcher(callback: Option<Py<PyAny>>) -> Option<Watcher<'static>> {
+    callback.map(|cb| {
+        Watcher::new(move |p: &Progress| {
+            Python::attach(|py| {
+                let d = event(py, p).map_err(|e| e.to_string())?;
+                cb.call1(py, (d,)).map(|_| ()).map_err(|e| e.to_string())
+            })
+        })
+    })
+}
+
 /// Run the fit a program document's `fit` section describes; returns
 /// `{"strategy", "report", "curves"}` as JSON text. `callback(event)` gets
 /// a dict per stage start, lower chi2 and stage end; raising in it stops
@@ -72,14 +84,7 @@ fn fit_program_json(
 ) -> PyResult<String> {
     let program = program_json.to_string();
     let out = py.detach(move || {
-        let watcher = callback.map(|cb| {
-            Watcher::new(move |p: &Progress| {
-                Python::attach(|py| {
-                    let d = event(py, p).map_err(|e| e.to_string())?;
-                    cb.call1(py, (d,)).map(|_| ()).map_err(|e| e.to_string())
-                })
-            })
-        });
+        let watcher = watcher(callback);
         fit_program(&program, watcher.as_ref())
     });
     text(out)
@@ -90,6 +95,67 @@ fn fit_program_json(
 fn evaluate_program_json(py: Python<'_>, program_json: &str) -> PyResult<String> {
     let program = program_json.to_string();
     text(py.detach(move || evaluate_program(&program)))
+}
+
+fn copy_arrays(arrays: Vec<PyReadonlyArray1<'_, f64>>) -> PyResult<Vec<Vec<f64>>> {
+    arrays
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| {
+            a.as_slice().map(<[f64]>::to_vec).map_err(|_| {
+                PyValueError::new_err(format!(
+                    "fit request: array pool entry {i} must be contiguous and aligned"
+                ))
+            })
+        })
+        .collect()
+}
+
+type PyArrayReply<'py> = (
+    String,
+    Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<u64>>)>,
+);
+
+fn array_reply<'py>(py: Python<'py>, out: request::ArrayReply) -> PyArrayReply<'py> {
+    let (meta, pool) = out;
+    let curves = pool
+        .into_iter()
+        .map(|(sim, kept)| (PyArray1::from_slice(py, &sim), PyArray1::from_vec(py, kept)))
+        .collect();
+    (meta.to_string(), curves)
+}
+
+#[pyfunction]
+#[pyo3(signature = (program_json, arrays, callback=None))]
+fn fit_program_arrays<'py>(
+    py: Python<'py>,
+    program_json: &str,
+    arrays: Vec<PyReadonlyArray1<'py, f64>>,
+    callback: Option<Py<PyAny>>,
+) -> PyResult<PyArrayReply<'py>> {
+    let program = program_json.to_string();
+    let arrays = copy_arrays(arrays)?;
+    let out = py
+        .detach(move || {
+            let watcher = watcher(callback);
+            request::fit_program_arrays(&program, arrays, watcher.as_ref())
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(array_reply(py, out))
+}
+
+#[pyfunction]
+fn evaluate_program_arrays<'py>(
+    py: Python<'py>,
+    program_json: &str,
+    arrays: Vec<PyReadonlyArray1<'py, f64>>,
+) -> PyResult<PyArrayReply<'py>> {
+    let program = program_json.to_string();
+    let arrays = copy_arrays(arrays)?;
+    let out = py
+        .detach(move || request::evaluate_program_arrays(&program, arrays))
+        .map_err(PyValueError::new_err)?;
+    Ok(array_reply(py, out))
 }
 
 /// Strategies from a list of strategies and generators.
@@ -191,6 +257,8 @@ fn table_to_model_json_text(
 pub fn _fit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fit_program_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_program_json, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_program_arrays, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluate_program_arrays, m)?)?;
     m.add_function(wrap_pyfunction!(generate_json_text, m)?)?;
     m.add_function(wrap_pyfunction!(tournament_json_text, m)?)?;
     m.add_function(wrap_pyfunction!(benchmark_json_text, m)?)?;

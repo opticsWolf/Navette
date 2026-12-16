@@ -16,6 +16,7 @@ on the development machine; those are not in the repository.
 | [2026-12-pass2.md](2026-12-pass2.md) | Pass 2: why pass 1 fell short, the normal-incidence s = p fast path, compact sweeps, scratch reuse, the LM solver cache. |
 | [2026-12-pass3.md](2026-12-pass3.md) | Pass 3 (`e32579d`): the 17-case realistic matrix, parallel column-major QR, LM optics cache, alternating-layer reuse, and B1/B2 measured on the matrix. |
 | [2026-12-review-0.12.1-accuracy.md](2026-12-review-0.12.1-accuracy.md) | 0.12.1 pre-release accuracy review of B1/B2 against a 60-digit mpmath reference (Brewster, grazing, TIR, SPR, thick absorbers, filters); the four guards B2 had dropped, and why `lm_check.py` failed. |
+| [2026-12-fit-marshaling.md](2026-12-fit-marshaling.md) | Fit request and reply costs across three dataset shapes. |
 
 ## Result of 0.12 (pass 3 report, realistic baseline)
 
