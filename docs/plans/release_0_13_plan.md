@@ -35,3 +35,42 @@ While the snapshots are built, the same run can settle open items 3
 B1 16-thread regressions) in `docs/perf/HISTORY.md` §10.
 
 Source: `docs/perf/HISTORY.md` §10 item 1.
+
+### D2. Write the hoisted wavelength grid in saved fit files
+
+0.12.3 teaches the reader a section-level `fit.wavelengths` that `data[]` and
+`nk_data[]` entries may omit, but writes nothing new
+(`docs/plans/release_0_12_3_plan.md` §3). Writing it is a file-format change,
+so it waits for 0.13:
+
+1. Add `shared_grid=` to `FitProblem.to_document` and `FitProblem.save`, and
+   emit the hoisted form when every dataset shares one grid.
+2. Decide whether the default flips to `True`. Files written that way do not
+   load in 0.12.2 or earlier; 0.12.3 and later read them.
+3. Decide whether `Dataset.to_json()` / `NkDataset.to_json()` gain the flag,
+   or whether only the section writer hoists. 0.12.3 chose to keep both
+   per-dataset.
+4. Update `docs/fitting.md` §6 from "read since 0.12.3" to "written from 0.13".
+
+### D3. A `curves=` option on `fit()` and `evaluate()`
+
+After every fit, `curves_json` (`rust/navette/src/fit/request.rs:624`) runs one
+more `simulate` to build the curves. A caller who only wants parameters pays
+for it anyway. A `curves="full" | "none"` keyword, defaulting to `"full"`,
+would let them skip it. It is new public surface, so it is out of 0.12.3. The
+0.12.3 array door already stops sending the measured data back, so a
+`"simulated"` middle option is no longer needed.
+
+### D4. The array pool for the other JSON doors
+
+0.12.3 moves only `fit_program` / `evaluate_program` to the array door. The
+other doors still carry arrays as decimal JSON: `generate_json`,
+`tournament_json`, `benchmark_json`, `truth_json`, `to_solver_json`,
+`fit_dispersion_json` and `table_to_model_json`. Measure them with the 0.12.3
+bench first, and move only the ones where marshaling shows up.
+
+### D5. `orjson` as a declared dependency
+
+0.12.3 uses `orjson` in `FitProblem.to_json` only when it is installed. Decide
+whether to declare it, as a dependency or an extra, based on the 0.12.3 bench
+numbers with and without it.
