@@ -47,6 +47,11 @@ import numpy as np
 
 from navette.config.program import PROGRAM_SCHEMA_VERSION
 
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
 __all__ = [
     "Parameter",
     "Tie",
@@ -89,7 +94,7 @@ def _native():
 
 
 def _floats(x: ArrayLike) -> List[float]:
-    return [float(v) for v in np.asarray(x, dtype=np.float64).ravel()]
+    return np.asarray(x, dtype=np.float64).ravel().tolist()
 
 
 def _drop_none(d: Dict[str, Any]) -> Dict[str, Any]:
@@ -434,7 +439,15 @@ class FitProblem:
         return doc
 
     def to_json(self, strategy: Optional[Strategy] = None) -> str:
-        return json.dumps(self.to_document(strategy))
+        document = self.to_document(strategy)
+        if _orjson is not None:
+            try:
+                return _orjson.dumps(document).decode("utf-8")
+            except TypeError:
+                # The standard encoder accepts some inputs orjson refuses,
+                # including np.float64 scalars in model parameters.
+                pass
+        return json.dumps(document)
 
     def save(self, path: Union[str, Path]) -> None:
         """Write the problem as a JSON program file."""
