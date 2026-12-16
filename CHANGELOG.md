@@ -5,6 +5,24 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.12.3] - the fit marshaling pass
+
+Fit and evaluation results remain bit-exact. No pin moved and no public
+signature changed.
+
+### Performance
+
+- `fit()` and `evaluate()` pass bulk data to Rust as NumPy arrays. The
+  reply carries simulated values and retained point indices, so Python
+  can reconstruct the curves from the input datasets.
+- Fit JSON serialization builds float lists with NumPy and uses `orjson`
+  when installed. Saved files retain their existing format.
+
+### Changed
+
+- The saved-fit reader accepts `fit.wavelengths` as the default grid for
+  `data` and `nk_data` entries. The 0.12.3 writer includes each entry's grid.
+
 ## [0.12.2] - the DeltaXY color distance
 
 0.12.2 adds one color-target distance. Existing targets and results

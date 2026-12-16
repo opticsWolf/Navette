@@ -299,6 +299,13 @@ section's keys mirror the dataclasses:
 Floats are written and read back bit-exactly, so a saved fit reproduces
 its χ².
 
+**Shared wavelength grid (read since 0.12.3, written from 0.13).** In a
+saved document, `sections.fit.wavelengths` supplies the grid for entries
+in `data` and `nk_data` that omit their own `wavelengths`. An entry's
+explicit grid takes precedence. The chosen grid must have one wavelength
+per measured value in the spectrum or in each `nk_data` column. The
+0.12.3 writer includes the wavelengths in each entry.
+
 ## 7. From Rust
 
 The engine has these entry points:
