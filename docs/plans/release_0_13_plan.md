@@ -35,3 +35,26 @@ While the snapshots are built, the same run can settle open items 3
 B1 16-thread regressions) in `docs/perf/HISTORY.md` §10.
 
 Source: `docs/perf/HISTORY.md` §10 item 1.
+
+### D2. Write the hoisted grid
+
+0.12.3 gives the saved-fit reader a section default: `sections.fit.wavelengths`
+supplies the grid for `data` and `nk_data` entries that omit their own
+(`docs/fitting.md` §6; `fill_section_wavelengths` in
+`rust/navette/src/fit/request.rs`). Nothing writes it yet, on purpose — the
+reader ships one release ahead of the writer, so a 0.13 file loads in 0.12.3.
+
+Work:
+
+1. Add `shared_grid=` to `FitProblem.to_document` and `save`, off by default,
+   so a caller opts into one grid for the whole `fit` section.
+2. Write a per-entry grid where it is needed: an entry whose wavelengths differ
+   from the shared grid keeps its own, which the reader already prefers.
+3. Whatever the default becomes, a saved file must still load in 0.12.3. That
+   is what the reader-first order bought, and it is the constraint the change
+   has to respect.
+
+Source: `docs/plans/release_0_12_3_plan.md`, "Out of scope (deferred to the 0.13
+plan)", D2. The same list holds D3-D5 (a `curves=` option on `fit()` /
+`evaluate()`, the pool for the other JSON doors, `orjson` as a declared
+dependency); they are not detailed here.
