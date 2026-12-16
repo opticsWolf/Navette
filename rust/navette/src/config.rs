@@ -723,6 +723,14 @@ pub fn load_program_json_prefixed(
 ) -> Result<LoadedProgram, String> {
     let raw: Value =
         serde_json::from_str(text).map_err(|e| format!("program: invalid JSON: {e}"))?;
+    load_program_value(raw, grid, prefix)
+}
+
+pub(crate) fn load_program_value(
+    raw: Value,
+    grid: &[f64],
+    prefix: Option<&str>,
+) -> Result<LoadedProgram, String> {
     let (kind, name, payload) = gate_document(&raw)?;
     load_program_parts(&kind, name, &payload, grid, prefix)
 }

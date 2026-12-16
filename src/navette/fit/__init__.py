@@ -39,6 +39,7 @@ them: ``*``, ``kind=thickness``, ``tag=H``, ``set:name``, or a glob.
 from __future__ import annotations
 
 import json
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -86,6 +87,7 @@ __all__ = [
 ]
 
 ArrayLike = Union[Sequence[float], np.ndarray]
+_ArrayEncoder = Callable[[ArrayLike], Union[List[float], Dict[str, int]]]
 
 
 def _native():
@@ -231,11 +233,14 @@ class Dataset:
     instrument: Optional[Dict[str, float]] = None
 
     def to_json(self) -> Dict[str, Any]:
-        sigma = float(self.sigma) if np.ndim(self.sigma) == 0 else _floats(self.sigma)
+        return self._to_document(_floats)
+
+    def _to_document(self, encode: _ArrayEncoder) -> Dict[str, Any]:
+        sigma = float(self.sigma) if np.ndim(self.sigma) == 0 else encode(self.sigma)
         d = _drop_none({
             "id": self.id, "env": self.env, "channel": self.channel,
             "angle_deg": float(self.angle_deg),
-            "wavelengths": _floats(self.wavelengths), "values": _floats(self.values),
+            "wavelengths": encode(self.wavelengths), "values": encode(self.values),
             "sigma": sigma,
             "window": list(self.window) if self.window is not None else None,
             "source": self.source,
@@ -281,13 +286,16 @@ class NkDataset:
     window: Optional[Tuple[float, float]] = None
 
     def to_json(self) -> Dict[str, Any]:
+        return self._to_document(_floats)
+
+    def _to_document(self, encode: _ArrayEncoder) -> Dict[str, Any]:
         cols = []
         for quantity, (values, sigma) in self.columns.items():
-            s = float(sigma) if np.ndim(sigma) == 0 else _floats(sigma)
-            cols.append({"quantity": quantity, "values": _floats(values), "sigma": s})
+            s = float(sigma) if np.ndim(sigma) == 0 else encode(sigma)
+            cols.append({"quantity": quantity, "values": encode(values), "sigma": s})
         d = _drop_none({
             "id": self.id, "material": self.material,
-            "wavelengths": _floats(self.wavelengths), "columns": cols,
+            "wavelengths": encode(self.wavelengths), "columns": cols,
             "window": list(self.window) if self.window is not None else None,
         })
         if self.weight != 1.0:
@@ -401,6 +409,10 @@ class FitProblem:
 
     def fit_section(self, strategy: Optional[Strategy] = None) -> Dict[str, Any]:
         """The program's ``fit`` section; ``strategy`` replaces the problem's."""
+        return self._fit_section(strategy)
+
+    def _fit_section(self, strategy: Optional[Strategy], encode: Optional[_ArrayEncoder] = None
+                     ) -> Dict[str, Any]:
         strategy = strategy if strategy is not None else self.strategy
         section: Dict[str, Any] = {
             "parameters": [p.to_json() for p in self.parameters],
@@ -410,9 +422,11 @@ class FitProblem:
         if self.environments:
             section["environments"] = [e.to_json() for e in self.environments]
         if self.data:
-            section["data"] = [d.to_json() for d in self.data]
+            section["data"] = [d.to_json() if encode is None else d._to_document(encode)
+                               for d in self.data]
         if self.nk_data:
-            section["nk_data"] = [d.to_json() for d in self.nk_data]
+            section["nk_data"] = [d.to_json() if encode is None else d._to_document(encode)
+                                  for d in self.nk_data]
         if self.ties:
             section["ties"] = [t.to_json() for t in self.ties]
         if self.smoothness:
@@ -427,12 +441,15 @@ class FitProblem:
 
     def to_document(self, strategy: Optional[Strategy] = None) -> Dict[str, Any]:
         """The program document (schema v4) this problem is."""
+        return self._to_document(self.fit_section(strategy))
+
+    def _to_document(self, fit_section: Dict[str, Any]) -> Dict[str, Any]:
         if "fit" in self.model:
             raise ValueError("FitProblem.model holds a 'fit' section; pass the model only")
         doc: Dict[str, Any] = {
             "schema_version": PROGRAM_SCHEMA_VERSION,
             "kind": "program",
-            "sections": {**dict(self.model), "fit": self.fit_section(strategy)},
+            "sections": {**dict(self.model), "fit": fit_section},
         }
         if self.name is not None:
             doc["name"] = self.name
@@ -640,6 +657,67 @@ class FitReport:
 ProgressFn = Callable[[Dict[str, Any]], Any]
 
 
+def _program_arrays(problem: FitProblem, strategy: Optional[Strategy] = None
+                    ) -> Tuple[str, List[np.ndarray], Dict[str, Any]]:
+    arrays: List[np.ndarray] = []
+
+    def encode(values: ArrayLike) -> Dict[str, int]:
+        index = len(arrays)
+        # Keep a snapshot for curve reconstruction if a callback changes the
+        # original datasets while Rust is running.
+        arrays.append(np.ascontiguousarray(values, dtype=np.float64).ravel().copy())
+        return {"$pool": index}
+
+    section = problem._fit_section(strategy, encode)
+    document = problem._to_document(section)
+    sections = document["sections"]
+    if isinstance(sections.get("materials"), (list, tuple)):
+        materials = []
+        for material in sections["materials"]:
+            if isinstance(material, dict):
+                material = dict(material)
+                for key in ("n_data", "k_data"):
+                    table = material.get(key)
+                    if isinstance(table, dict):
+                        material[key] = {
+                            k: encode(v) if k in ("wavelengths", "values") and np.ndim(v) == 1
+                            else v for k, v in table.items()
+                        }
+            materials.append(material)
+        sections["materials"] = materials
+    return json.dumps(document), arrays, section
+
+
+def _array_report(reply, arrays: List[np.ndarray], section: Mapping[str, Any]) -> FitReport:
+    text, pool = reply
+    document = json.loads(text)
+    metadata = document.pop("curves")
+    report = FitReport.from_json(document)
+    spectra = {d["id"]: d for d in section.get("data", ())}
+    nk = defaultdict(deque)
+    for dataset in section.get("nk_data", ()):
+        for column in dataset["columns"]:
+            key = dataset["id"], dataset["material"], column["quantity"]
+            nk[key].append((dataset["wavelengths"], column))
+
+    for curve, (simulated, kept) in zip(metadata, pool, strict=True):
+        if curve["kind"] == "spectrum":
+            data = spectra[curve["id"]]
+            wavelengths, label = data["wavelengths"], curve["channel"]
+        else:
+            label = curve["quantity"]
+            wavelengths, data = nk[curve["id"], curve["material"], label].popleft()
+        sigma = data["sigma"]
+        sigma = arrays[sigma["$pool"]] if isinstance(sigma, dict) else np.asarray([sigma])
+        report.curves.append(Curve(
+            curve["id"], curve["kind"], label,
+            arrays[wavelengths["$pool"]][kept], arrays[data["values"]["$pool"]][kept],
+            simulated, np.full(kept.size, sigma[0]) if sigma.size == 1 else sigma[kept],
+            curve.get("angle_deg"), curve.get("env"), curve.get("material"),
+        ))
+    return report
+
+
 def fit(problem: FitProblem, strategy: Optional[Strategy] = None,
         progress: Optional[ProgressFn] = None) -> FitReport:
     """Fit ``problem``, by ``strategy`` (default: the problem's own; with
@@ -654,13 +732,14 @@ def fit(problem: FitProblem, strategy: Optional[Strategy] = None,
     Raising in it stops the
     fit; the error comes back as a ``ValueError`` naming it.
     """
-    out = _native().fit_program_json(problem.to_json(strategy), progress)
-    return FitReport.from_json(json.loads(out))
+    program, arrays, section = _program_arrays(problem, strategy)
+    return _array_report(_native().fit_program_arrays(program, arrays, progress), arrays, section)
 
 
 def evaluate(problem: FitProblem) -> FitReport:
     """The report and curves at the start values, nothing moved."""
-    return FitReport.from_json(json.loads(_native().evaluate_program_json(problem.to_json())))
+    program, arrays, section = _program_arrays(problem)
+    return _array_report(_native().evaluate_program_arrays(program, arrays), arrays, section)
 
 
 # ---------------------------------------------------------------------------

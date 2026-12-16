@@ -52,7 +52,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{LoadedProgram, load_program_json};
+use crate::config::{LoadedProgram, load_program_value};
 use crate::lsq::backends::LsqBackend;
 use crate::lsq::lm::{JacobianMode, LmConfig};
 use crate::smatrix::angle::Radians;
@@ -247,13 +247,112 @@ pub struct FitRequest {
 /// Build the request a program document describes; it must have a `fit`
 /// section.
 pub fn request_from_json(text: &str) -> Result<FitRequest, String> {
-    let raw: Value =
-        serde_json::from_str(text).map_err(|e| format!("fit request: invalid JSON: {e}"))?;
+    request_from_value(parse_request(text)?)
+}
+
+fn parse_request(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|e| format!("fit request: invalid JSON: {e}"))
+}
+
+fn request_from_value(raw: Value) -> Result<FitRequest, String> {
     // Materials are specs, evaluated on each dataset's own wavelengths;
     // the loader's grid only checks array entries, so any grid will do.
     let grid = data_grid(&raw);
-    let program = load_program_json(text, &grid)?;
+    let program = load_program_value(raw, &grid, None)?;
     request_from_program(&program)
+}
+
+fn request_from_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<FitRequest, String> {
+    let mut raw = parse_request(text)?;
+    let mut pool: Vec<_> = arrays.into_iter().map(Some).collect();
+    resolve_arrays(&mut raw, &mut pool, &mut Vec::new())?;
+    if let Some(i) = pool.iter().position(Option::is_some) {
+        return Err(format!("fit request: unused array pool entry {i}"));
+    }
+    request_from_value(raw)
+}
+
+// Some(key) is an object field and None is an array element. Only bulk
+// numeric fields accept markers, including the array arm of sigma.
+fn array_slot(path: &[Option<&str>]) -> bool {
+    matches!(
+        path,
+        [
+            Some("sections"),
+            Some("fit"),
+            Some("data"),
+            None,
+            Some("wavelengths" | "values" | "sigma")
+        ] | [
+            Some("sections"),
+            Some("fit"),
+            Some("nk_data"),
+            None,
+            Some("wavelengths")
+        ] | [
+            Some("sections"),
+            Some("fit"),
+            Some("nk_data"),
+            None,
+            Some("columns"),
+            None,
+            Some("values" | "sigma")
+        ] | [
+            Some("sections"),
+            Some("materials"),
+            None,
+            Some("n_data" | "k_data"),
+            Some("wavelengths" | "values")
+        ]
+    )
+}
+
+fn resolve_arrays<'a>(
+    value: &'a mut Value,
+    pool: &mut [Option<Vec<f64>>],
+    path: &mut Vec<Option<&'a str>>,
+) -> Result<(), String> {
+    match value {
+        Value::Object(object) if object.contains_key("$pool") => {
+            let i = object["$pool"]
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|_| object.len() == 1)
+                .ok_or("fit request: invalid array pool marker")?;
+            if !array_slot(path) {
+                return Err(format!(
+                    "fit request: array pool marker in scalar slot {path:?}"
+                ));
+            }
+            let array = pool
+                .get_mut(i)
+                .ok_or_else(|| format!("fit request: array pool index {i} out of range"))?
+                .take()
+                .ok_or_else(|| format!("fit request: reused array pool entry {i}"))?;
+            if array.iter().any(|v| !v.is_finite()) {
+                return Err(format!(
+                    "fit request: array pool entry {i} contains a non-finite value"
+                ));
+            }
+            *value = Value::Array(array.into_iter().map(Value::from).collect());
+        }
+        Value::Object(object) => {
+            for (key, child) in object {
+                path.push(Some(key));
+                resolve_arrays(child, pool, path)?;
+                path.pop();
+            }
+        }
+        Value::Array(items) => {
+            path.push(None);
+            for child in items {
+                resolve_arrays(child, pool, path)?;
+            }
+            path.pop();
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Every data wavelength, sorted and deduplicated; `[550]` when none.
@@ -622,29 +721,71 @@ pub fn strategy_report_json(r: &StrategyReport) -> Value {
 /// Measured and simulated curves of `problem` on `model`, at each
 /// dataset's kept points: what a plot of the fit draws.
 pub fn curves_json(problem: &FitProblem, model: &FitModel) -> Result<Value, String> {
+    curves(problem, model, None)
+}
+
+#[doc(hidden)]
+pub type CurveArrays = (Vec<f64>, Vec<u64>);
+
+fn curve_payload(
+    meta: &mut Value,
+    kept: &[usize],
+    mut simulated: Vec<f64>,
+    wavelengths: &[f64],
+    values: &[f64],
+    sigma_at: impl Fn(usize) -> f64,
+    pool: Option<&mut Vec<CurveArrays>>,
+) {
+    if let Some(pool) = pool {
+        // JSON encodes every non-finite value as null, which Curve.from_json
+        // reads as a canonical NaN. Preserve its bits on the array door.
+        for value in &mut simulated {
+            if !value.is_finite() {
+                *value = f64::NAN;
+            }
+        }
+        pool.push((simulated, kept.iter().map(|&i| i as u64).collect()));
+    } else {
+        meta["wavelengths"] = json!(kept.iter().map(|&i| wavelengths[i]).collect::<Vec<_>>());
+        meta["measured"] = json!(kept.iter().map(|&i| values[i]).collect::<Vec<_>>());
+        meta["sigma"] = json!(kept.iter().copied().map(sigma_at).collect::<Vec<_>>());
+        meta["simulated"] = json!(simulated);
+    }
+}
+
+fn curves(
+    problem: &FitProblem,
+    model: &FitModel,
+    mut pool: Option<&mut Vec<CurveArrays>>,
+) -> Result<Value, String> {
     let mut at = problem.clone();
     at.model = model.clone();
     for q in &mut at.parameters {
         q.fixed = true;
         q.value = None;
     }
-    let sims = at.simulate()?;
+    let mut sims = at.simulate()?.into_iter();
     let mut out = Vec::new();
-    for (d, sim) in at.data.iter().zip(&sims) {
-        let kept = d.kept();
-        out.push(json!({
+    for (d, sim) in at.data.iter().zip(&mut sims) {
+        let mut meta = json!({
             "id": d.id,
             "kind": "spectrum",
             "env": d.env,
             "channel": d.channel,
             "angle_deg": d.angle.get().to_degrees(),
-            "wavelengths": kept.iter().map(|&i| d.wavelengths[i]).collect::<Vec<_>>(),
-            "measured": kept.iter().map(|&i| d.values[i]).collect::<Vec<_>>(),
-            "sigma": kept.iter().map(|&i| d.sigma_at(i)).collect::<Vec<_>>(),
-            "simulated": sim,
-        }));
+        });
+        curve_payload(
+            &mut meta,
+            &d.kept(),
+            sim,
+            &d.wavelengths,
+            &d.values,
+            |i| d.sigma_at(i),
+            pool.as_deref_mut(),
+        );
+        out.push(meta);
     }
-    for (d, sim) in at.nk_data.iter().zip(&sims[at.data.len()..]) {
+    for (d, sim) in at.nk_data.iter().zip(sims) {
         let kept = d.kept();
         let k = kept.len();
         for (j, c) in d.columns.iter().enumerate() {
@@ -654,16 +795,23 @@ pub fn curves_json(problem: &FitProblem, model: &FitModel) -> Result<Value, Stri
                 NkQuantity::Eps1 => "eps1",
                 NkQuantity::Eps2 => "eps2",
             };
-            out.push(json!({
+            let mut meta = json!({
                 "id": d.id,
                 "kind": "nk",
                 "material": d.material,
                 "quantity": quantity,
-                "wavelengths": kept.iter().map(|&i| d.wavelengths[i]).collect::<Vec<_>>(),
-                "measured": kept.iter().map(|&i| c.values[i]).collect::<Vec<_>>(),
-                "sigma": kept.iter().map(|&i| c.sigma_at(i)).collect::<Vec<_>>(),
-                "simulated": sim.get(j * k..(j + 1) * k).unwrap_or_default(),
-            }));
+            });
+            let simulated = sim.get(j * k..(j + 1) * k).unwrap_or_default().to_vec();
+            curve_payload(
+                &mut meta,
+                &kept,
+                simulated,
+                &d.wavelengths,
+                &c.values,
+                |i| c.sigma_at(i),
+                pool.as_deref_mut(),
+            );
+            out.push(meta);
         }
     }
     Ok(Value::Array(out))
@@ -675,7 +823,15 @@ pub fn curves_json(problem: &FitProblem, model: &FitModel) -> Result<Value, Stri
 /// `fit`, and the watcher sees that one stage.
 pub fn fit_program(text: &str, watch: Option<&Watcher<'_>>) -> Result<Value, String> {
     let req = request_from_json(text)?;
-    let (strategy, report) = match &req.strategy {
+    let (strategy, report) = fit_request(&req, watch)?;
+    program_reply(&req, strategy, &report, None)
+}
+
+fn fit_request(
+    req: &FitRequest,
+    watch: Option<&Watcher<'_>>,
+) -> Result<(Option<Value>, FitReport), String> {
+    Ok(match &req.strategy {
         Some(s) => {
             let r = run_strategy_watched(&req.problem, s, &req.sets, watch)?;
             (Some(strategy_report_json(&r)), r.report)
@@ -711,11 +867,19 @@ pub fn fit_program(text: &str, watch: Option<&Watcher<'_>>) -> Result<Value, Str
             }
             (None, r)
         }
-    };
+    })
+}
+
+fn program_reply(
+    req: &FitRequest,
+    strategy: Option<Value>,
+    report: &FitReport,
+    pool: Option<&mut Vec<CurveArrays>>,
+) -> Result<Value, String> {
     Ok(json!({
         "strategy": strategy,
-        "report": report_json(&report),
-        "curves": curves_json(&req.problem, &report.model)?,
+        "report": report_json(report),
+        "curves": curves(&req.problem, &report.model, pool)?,
     }))
 }
 
@@ -723,11 +887,33 @@ pub fn fit_program(text: &str, watch: Option<&Watcher<'_>>) -> Result<Value, Str
 pub fn evaluate_program(text: &str) -> Result<Value, String> {
     let req = request_from_json(text)?;
     let report = evaluate(&req.problem)?;
-    Ok(json!({
-        "strategy": Value::Null,
-        "report": report_json(&report),
-        "curves": curves_json(&req.problem, &report.model)?,
-    }))
+    program_reply(&req, None, &report, None)
+}
+
+#[doc(hidden)]
+pub type ArrayReply = (Value, Vec<CurveArrays>);
+
+// Binding-only entry points to the same fit and evaluation as the JSON door.
+#[doc(hidden)]
+pub fn fit_program_arrays(
+    text: &str,
+    arrays: Vec<Vec<f64>>,
+    watch: Option<&Watcher<'_>>,
+) -> Result<ArrayReply, String> {
+    let req = request_from_arrays(text, arrays)?;
+    let (strategy, report) = fit_request(&req, watch)?;
+    let mut pool = Vec::new();
+    let reply = program_reply(&req, strategy, &report, Some(&mut pool))?;
+    Ok((reply, pool))
+}
+
+#[doc(hidden)]
+pub fn evaluate_program_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<ArrayReply, String> {
+    let req = request_from_arrays(text, arrays)?;
+    let report = evaluate(&req.problem)?;
+    let mut pool = Vec::new();
+    let reply = program_reply(&req, None, &report, Some(&mut pool))?;
+    Ok((reply, pool))
 }
 
 #[cfg(test)]

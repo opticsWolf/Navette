@@ -62,7 +62,8 @@ def report_bits(value):
 def measure(case, rounds):
     document = case.to_document()
     if hasattr(_fit, "evaluate_program_arrays"):
-        reply, _ = _fit.evaluate_program_arrays(*fitting._program_arrays(case))
+        program, arrays, _ = fitting._program_arrays(case)
+        reply, _ = _fit.evaluate_program_arrays(program, arrays)
         door = "arrays"
     else:
         reply = _fit.evaluate_program_json(case.to_json())
