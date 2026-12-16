@@ -70,6 +70,8 @@ use super::{FitProblem, FitReport, Progress, Smoothness, Watcher, evaluate, fit_
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FitSection {
+    #[serde(default, skip_serializing)]
+    pub wavelengths: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environments: Vec<EnvironmentSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -254,12 +256,64 @@ fn parse_request(text: &str) -> Result<Value, String> {
     serde_json::from_str(text).map_err(|e| format!("fit request: invalid JSON: {e}"))
 }
 
-fn request_from_value(raw: Value) -> Result<FitRequest, String> {
+fn request_from_value(mut raw: Value) -> Result<FitRequest, String> {
+    fill_fit_wavelengths(&mut raw)?;
     // Materials are specs, evaluated on each dataset's own wavelengths;
     // the loader's grid only checks array entries, so any grid will do.
     let grid = data_grid(&raw);
     let program = load_program_value(raw, &grid, None)?;
     request_from_program(&program)
+}
+
+// Expand the section default before data_grid computes the material grid.
+pub(crate) fn fill_fit_wavelengths(raw: &mut Value) -> Result<(), String> {
+    let Some(fit) = raw.get_mut("sections").and_then(|s| s.get_mut("fit")) else {
+        return Ok(());
+    };
+    let Some(default) = fit.get("wavelengths").filter(|v| !v.is_null()).cloned() else {
+        return Ok(());
+    };
+    if !default.is_array() {
+        return Err("fit.wavelengths must be an array".into());
+    }
+    for kind in ["data", "nk_data"] {
+        for dataset in fit
+            .get_mut(kind)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(dataset) = dataset.as_object_mut() else {
+                continue;
+            };
+            let grid = dataset
+                .entry("wavelengths")
+                .or_insert_with(|| default.clone());
+            let Some(n) = grid.as_array().map(Vec::len) else {
+                continue;
+            };
+            let check = |values: &Value| {
+                if let Some(values) = values.as_array()
+                    && values.len() != n
+                {
+                    return Err(format!(
+                        "fit {kind} {:?}: {} values for {n} wavelengths",
+                        dataset.get("id").and_then(Value::as_str).unwrap_or(""),
+                        values.len()
+                    ));
+                }
+                Ok(())
+            };
+            if kind == "data" {
+                check(dataset.get("values").unwrap_or(&Value::Null))?;
+            } else if let Some(columns) = dataset.get("columns").and_then(Value::as_array) {
+                for column in columns {
+                    check(&column["values"])?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn request_from_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<FitRequest, String> {
@@ -277,33 +331,37 @@ fn request_from_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<FitRequest, 
 fn array_slot(path: &[Option<&str>]) -> bool {
     matches!(
         path,
-        [
-            Some("sections"),
-            Some("fit"),
-            Some("data"),
-            None,
-            Some("wavelengths" | "values" | "sigma")
-        ] | [
-            Some("sections"),
-            Some("fit"),
-            Some("nk_data"),
-            None,
-            Some("wavelengths")
-        ] | [
-            Some("sections"),
-            Some("fit"),
-            Some("nk_data"),
-            None,
-            Some("columns"),
-            None,
-            Some("values" | "sigma")
-        ] | [
-            Some("sections"),
-            Some("materials"),
-            None,
-            Some("n_data" | "k_data"),
-            Some("wavelengths" | "values")
-        ]
+        [Some("sections"), Some("fit"), Some("wavelengths")]
+            | [
+                Some("sections"),
+                Some("fit"),
+                Some("data"),
+                None,
+                Some("wavelengths" | "values" | "sigma")
+            ]
+            | [
+                Some("sections"),
+                Some("fit"),
+                Some("nk_data"),
+                None,
+                Some("wavelengths")
+            ]
+            | [
+                Some("sections"),
+                Some("fit"),
+                Some("nk_data"),
+                None,
+                Some("columns"),
+                None,
+                Some("values" | "sigma")
+            ]
+            | [
+                Some("sections"),
+                Some("materials"),
+                None,
+                Some("n_data" | "k_data"),
+                Some("wavelengths" | "values")
+            ]
     )
 }
 

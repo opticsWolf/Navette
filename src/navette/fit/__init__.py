@@ -380,6 +380,28 @@ class Strategy:
         return cls(d["name"], [Stage.from_json(s) for s in d["stages"]])
 
 
+def _read_fit_datasets(section: Mapping[str, Any], kind: str, constructor):
+    default = section.get("wavelengths")
+    if default is not None:
+        default = np.asarray(default, dtype=np.float64)
+        if default.ndim != 1:
+            raise ValueError("fit.wavelengths must be an array")
+
+    datasets = []
+    for data in section.get(kind, ()):
+        if "wavelengths" not in data and default is not None:
+            data = {**data, "wavelengths": default.copy()}
+        grid = data.get("wavelengths")
+        if grid is None:
+            raise ValueError(f"fit {kind} {data['id']!r}: missing wavelengths")
+        for column in (data,) if kind == "data" else data["columns"]:
+            if len(column["values"]) != len(grid):
+                raise ValueError(f"fit {kind} {data['id']!r}: "
+                                 f"{len(column['values'])} values for {len(grid)} wavelengths")
+        datasets.append(constructor(data))
+    return datasets
+
+
 @dataclass
 class FitProblem:
     """What to fit: a model, its samples, the data, the scalars that move.
@@ -480,10 +502,10 @@ class FitProblem:
         strategy = section.get("strategy")
         return cls(
             model=sections,
-            data=[Dataset.from_json(d) for d in section.get("data", [])],
+            data=_read_fit_datasets(section, "data", Dataset.from_json),
             parameters=[Parameter.from_json(p) for p in section.get("parameters", [])],
             environments=[Environment.from_json(e) for e in section.get("environments", [])],
-            nk_data=[NkDataset.from_json(d) for d in section.get("nk_data", [])],
+            nk_data=_read_fit_datasets(section, "nk_data", NkDataset.from_json),
             ties=[Tie.from_json(t) for t in section.get("ties", [])],
             smoothness=[
                 (s["material"], s["param"], s["sigma"]) for s in section.get("smoothness", [])

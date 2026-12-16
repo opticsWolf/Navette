@@ -721,8 +721,9 @@ pub fn load_program_json_prefixed(
     grid: &[f64],
     prefix: Option<&str>,
 ) -> Result<LoadedProgram, String> {
-    let raw: Value =
+    let mut raw: Value =
         serde_json::from_str(text).map_err(|e| format!("program: invalid JSON: {e}"))?;
+    crate::fit::request::fill_fit_wavelengths(&mut raw)?;
     load_program_value(raw, grid, prefix)
 }
 
