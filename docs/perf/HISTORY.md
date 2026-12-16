@@ -291,6 +291,10 @@ Medians, recomputed from the records in `history-data/`. "Threads" is
 Unless a row says otherwise, every stage in a table produced identical
 fingerprints for the whole campaign.
 
+| Release | Measurement | Report |
+|---|---|---|
+| 0.12.3 | Fit request and reply costs, with the 0.12.2 release baseline | [Fit marshaling](2026-12-fit-marshaling.md) |
+
 ### 4.1 Pass 1 / item 5 (`db7c08a`) — 5 cumulative snapshots
 
 Source: `history-data/item5__item5_trials.jsonl` (120 processes, 6 interleaved
