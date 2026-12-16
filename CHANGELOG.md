@@ -5,6 +5,117 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.12.3] - the fit marshaling pass
+
+0.12.3 carries the plan in `docs/plans/release_0_12_3_plan.md`. `fit()` and
+`evaluate()` stop sending their measured arrays to Rust as decimal JSON
+text: the problem document keeps its shape, but every numeric array becomes
+a pool index and the pool crosses as contiguous NumPy arrays. The reply
+stops echoing what Python sent, so a curve comes back as its simulated
+values and the indices of the points it retained. Fit and evaluation
+results are bit-exact: no pin moved and no public signature changed.
+
+### Performance
+
+- **A private NumPy array door.** `fit()` and `evaluate()` call
+  `_fit.fit_program_arrays` / `_fit.evaluate_program_arrays` instead of the
+  JSON doors. Each array in the document is written as `{"$pool": i}` and
+  passed in one pool of contiguous `float64` arrays; Rust parses the text
+  once and resolves the markers in a single walk over the document, which
+  covers `fit.data[]`, `fit.nk_data[]` and `sections.materials[].n_data` /
+  `.k_data`. A marker that is missing, used twice, out of range or in a
+  scalar slot is refused, and so is a pool entry holding a non-finite
+  value. The pool arrays are copied to owned vectors before the fit
+  releases the GIL, so that copy stays; what goes is the per-point decimal
+  formatting, the text transfer and the `float_roundtrip` re-parse.
+- **The reply no longer echoes the request.** For each curve the array door
+  returns only `simulated` and `kept`, the indices of the points inside its
+  window; `navette.fit` rebuilds `wavelengths`, `measured` and `sigma` from
+  its own datasets by curve `id`. Those are the same floats Rust would have
+  echoed, so `Curve` keeps its four `np.ndarray` attributes bit for bit and
+  `plot_fit` and user code do not move. No wavelength array crosses back at
+  all, so the repeated-grid half of the reply is gone.
+- **The JSON doors are unchanged.** `fit_program_json` and
+  `evaluate_program_json` still take the document with its numbers inline
+  and return the full `curves`. They remain the shape `Curve.from_json`
+  reads, the contract `navette::fit::fit_program` and `docs/fitting.md`
+  describe, and the reference half of the two-door comparison below.
+- **A faster writer.** `_floats` is
+  `np.asarray(x, dtype=np.float64).ravel().tolist()` instead of one
+  `float()` per point; the dtype cast stays, so an integer array still
+  writes `1.0` where the schema wants a float. `FitProblem.to_json` uses
+  `orjson` when it is importable. `orjson` stays optional — it is not a
+  dependency and `pyproject.toml` is unchanged — and the writer falls back
+  to `json.dumps` whenever `orjson` refuses the document or its output
+  contains `null`, because orjson writes a non-finite float as `null` where
+  `json` writes `NaN` and a `null` in an unset option must stay a
+  rejection. `save()` keeps the standard-library writer and its `indent=1`,
+  so a saved file does not change.
+
+Measured on one 16-band problem whose bands share 2,001 wavelengths (four
+channels, one film, each fit limited to four LM iterations), release builds,
+medians of seven rounds. There are two runs per build, one with `orjson`
+importable and one without; 0.12.2 has no `orjson` code path, so its writer
+row is the standard-library writer in both runs.
+
+| Measurement, 16 bands × 2,001 points | 0.12.2 | 0.12.3 |
+|---|---:|---:|
+| `evaluate()`, `orjson` installed | 60.64 ms | 10.88 ms |
+| `evaluate()`, no `orjson` | 62.11 ms | 10.60 ms |
+| `fit()`, `orjson` installed | 67.27 ms | 17.36 ms |
+| `fit()`, no `orjson` | 69.12 ms | 16.99 ms |
+| Writer (`problem.to_json()`), `orjson` installed | 21.12 ms | 4.09 ms |
+| Writer, no `orjson` | 21.60 ms | 16.80 ms |
+| Reply `json.loads`, `orjson` installed | 16.72 ms | 0.043 ms |
+| Reply `json.loads`, no `orjson` | 16.89 ms | 0.040 ms |
+| Reply text | 1,127,528 bytes | 3,419 bytes |
+
+Fitting took 49.9 ms less and evaluation 49.8 ms less with `orjson`
+installed (52.1 ms and 51.5 ms without it), the writer is 5.17× as fast with
+`orjson` and 1.29× without it, and the reply's JSON is 99.7 % smaller. What
+the reply no longer repeats crosses back once, in the pool: 512,256 bytes of
+simulated values and retained indices for this case. The smaller shapes move
+the same way: 16 bands × 51 points goes 2.90 → 1.65 ms for `fit` and 2.30 →
+1.05 ms for `evaluate` with `orjson` installed. Both runs of the 0.12.3
+build matched the 0.12.2 `evaluate()` and `fit()` reports bit for bit on the
+16-band case, the direct JSON and array doors matched across the regression
+cases, and the Windows needle digest and the `bench_eval` fingerprint
+`62003.29065983721 / e2db154d6946ee40` passed with the existing pins.
+Samples and methods: `docs/perf/2026-12-fit-marshaling.md`.
+
+### Changed
+
+- The saved-fit reader accepts `sections.fit.wavelengths` as the default
+  grid for `data` and `nk_data` entries that omit their own; an entry's
+  explicit grid still wins. The chosen grid must have one wavelength per
+  measured value, or per value in each `nk_data` column, and a document
+  with neither grid is refused. Nothing writes the hoisted shape yet: the
+  0.12.3 writer keeps each entry's wavelengths, and `shared_grid=` plus any
+  default change is D2 of the 0.13 plan
+  (`docs/plans/release_0_13_plan.md`). The reader ships one release ahead of
+  the writer, so a 0.13 file loads in 0.12.3.
+
+### Tests
+
+- `validation/regression/fit/test_fit_doors.py` runs four problems (shared
+  grid, per-dataset windows, scalar and array `sigma`, a table material, an
+  `nk_data` set, a strategy) through both doors and compares parameters, χ²,
+  covariance, correlation and every curve array on the bits, NaN included.
+  It also pins that the array reply carries only `simulated` and `kept`, that
+  a non-finite point survives the reconstruction, that the callback still
+  sees the caller's datasets, that bad pool markers are refused, and that a
+  hoisted grid loads and fits like the per-entry one.
+- `validation/regression/fit/test_fit_writer.py` pins the integer-to-float
+  cast, the unchanged saved format, and that non-finite data is still
+  rejected on both writer paths.
+- Rust: `request_from_value_matches_request_from_json`,
+  `hoisted_wavelengths_supply_the_material_grid` and
+  `both_curve_payloads_represent_nonfinite_simulation_as_nan` in
+  `rust/navette/src/fit/request.rs`.
+- `validation/benches/fit/bench_request_cost.py` records the three shapes
+  above; the raw medians are in `validation/benches/fit/results/`
+  (`baseline_0.12.2.jsonl`, `0.12.3.jsonl`).
+
 ## [0.12.2] - the DeltaXY color distance
 
 0.12.2 adds one color-target distance. Existing targets and results

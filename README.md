@@ -44,6 +44,7 @@ against the numba reference implementation this engine replaced.
 | One needle insertion, AR coating, 61 lambda, 4 -> 26 films | scan **2.2-2.6 ms**; LM re-optimize **19-66 ms** -- the scan is ~4 % of an insertion | `bench_needle_insertion` |
 | Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **44-76 % faster** than before the 0.12 speed-up passes (1 / 16 / 32 threads: -76 / -54 / -44 %); 0.12.1's AVX2 kernel moves results by ~1e-14 | `bench_conditions.py` |
 | Analytic / finite-difference thickness refinement, same design | **39-76 % faster** (analytic -52 / -43 / -39 %, finite differences -76 / -70 / -60 %) | `bench_conditions.py` |
+| `fit()` / `evaluate()`, 16 bands x 2 001 wavelengths | **3.9x / 5.6x faster** end to end with `orjson` installed (fit 67.27 → 17.36 ms, evaluate 60.64 → 10.88 ms); reply text **1 127 528 → 3 419 bytes**; the writer 5.17x faster with `orjson`, 1.29x without | `fit/bench_request_cost.py` |
 | Structure grid assert | **0.9 us** | `bench_grid_assert` |
 
 Two caveats kept deliberately visible: small grids (under ~2 000 points) are
@@ -337,6 +338,27 @@ Rust function is exposed via PyO3, so Python can drive the whole engine.
 `tools/check_exposure.py` enforces this both ways in CI (see
 docs/plans/exposure_audit.md).
 
+The fit path crosses the same boundary in two halves. Structure goes as
+JSON text — ids, channels, addressed parameters, solver settings — while
+bulk data goes as arrays: each numeric array in the request document is a
+`{"$pool": i}` marker, and the pool is one contiguous `float64` NumPy array
+per slot, which Rust resolves in a single walk before anything reads the
+document. Nothing is thrown away on the way in (the pool is copied to owned
+vectors before the fit releases the GIL), but no number is formatted as
+decimal text either. The reply is trimmed to what Python cannot rebuild:
+each curve comes back as its simulated values plus the indices of the points
+inside its window, and `navette.fit` reconstructs wavelengths, measured
+values and sigma from the datasets it already holds. The JSON doors
+(`fit_program_json`, `evaluate_program_json`) stay, unchanged and with the
+full curves in text: they are what `Curve.from_json` reads, the Rust API's
+contract, and the reference half of the two-door regression test. The text
+they take is written by `FitProblem.to_json()`, which uses `orjson` when it
+is importable and falls back to `json` when `orjson` refuses the document or
+would spell a non-finite value as `null` (which an unset option must not
+silently accept); `orjson` is an optional accelerator, not a dependency.
+`save()` stays on the standard library writer, so saved files are
+byte-stable.
+
 The incidence angle follows the same split. The Rust `Solver` accepts an
 angle grid as `Radians`, or as both `sin θ` and `cos θ`. What precision is
 lost near grazing is lost in the **cosine reconstruction**, not in the
@@ -401,7 +423,7 @@ builds wheels (Linux/Windows/macOS) and publishes to PyPI (trusted
 publisher) + crates.io (token), leaf crates first.
 
 ```powershell
-maturin build --release   # -> target/wheels/navette-0.12.2-*.whl (single wheel, all engines)
+maturin build --release   # -> target/wheels/navette-0.12.3-*.whl (single wheel, all engines)
 ```
 
 There is a seventh site the gate does not see: the wheel filename in the

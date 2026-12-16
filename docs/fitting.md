@@ -299,6 +299,18 @@ section's keys mirror the dataclasses:
 Floats are written and read back bit-exactly, so a saved fit reproduces
 its χ².
 
+**Shared wavelength grid (read since 0.12.3, written from 0.13).** In a
+saved document, `sections.fit.wavelengths` supplies the grid for entries
+in `data` and `nk_data` that omit their own `wavelengths`. An entry's
+explicit grid takes precedence. The chosen grid must have one wavelength
+per measured value in the spectrum or in each `nk_data` column. The
+0.12.3 writer includes the wavelengths in each entry.
+
+This is the shape a file holds. At run time `fit()` and `evaluate()` send
+the same document with each numeric array replaced by a `{"$pool": i}`
+marker and the arrays themselves as a pool of NumPy arrays (§7); `save()`
+writes the inline shape above, unchanged.
+
 ## 7. From Rust
 
 The engine has these entry points:
@@ -306,8 +318,18 @@ The engine has these entry points:
 - `navette::fit::fit`, `run_strategy` and `fit_program`, which take a
   program JSON with a `fit` section;
 - the explorers in `navette::fit::explore`;
-- the JSON doors in `navette::fit::doors`, which are what `navette.fit`
-  calls.
+- the JSON doors in `navette::fit::doors` (the strategy tools, `truth`,
+  `to_solver`, `from_solver`, `conventions`, `fit_dispersion`,
+  `table_to_model`), which take JSON text and return JSON;
+- the request doors `navette::fit::request::fit_program` and
+  `evaluate_program`, which take the document with its numbers inline and
+  return the full `curves`; the binding names them `fit_program_json` and
+  `evaluate_program_json`;
+- the array doors `fit_program_arrays` and `evaluate_program_arrays` in the
+  same module, which take the document with each numeric array replaced by
+  a `{"$pool": i}` marker plus the pool of arrays, and return the report
+  with one `(simulated, kept)` pair per curve. They are private to the
+  bindings, and `navette.fit.fit()` and `evaluate()` are what call them.
 
 `fit_watched` and `run_strategy_watched` take a `Watcher`, a progress
 callback that can stop the fit.

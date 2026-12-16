@@ -3,10 +3,12 @@
 # (submodule of the aggregated navette._navette extension, built from
 # rust/navette-py over navette::fit::doors and navette::fit::request).
 #
-# Every door takes JSON text and returns JSON text; navette.fit wraps them.
+# navette.fit wraps the JSON and NumPy array doors.
 # Kept in sync with the PyO3 registration list by tools/check_pyi_sync.py.
 from __future__ import annotations
 from typing import Any, Callable, Optional
+import numpy as np
+from numpy.typing import NDArray
 
 DEFAULT_ORDERING_CAP: int
 
@@ -14,6 +16,13 @@ def fit_program_json(
     program_json: str, callback: Optional[Callable[[dict[str, Any]], Any]] = ...,
 ) -> str: ...
 def evaluate_program_json(program_json: str) -> str: ...
+def fit_program_arrays(
+    program_json: str, arrays: list[NDArray[np.float64]],
+    callback: Optional[Callable[[dict[str, Any]], Any]] = ...,
+) -> tuple[str, list[tuple[NDArray[np.float64], NDArray[np.uint64]]]]: ...
+def evaluate_program_arrays(
+    program_json: str, arrays: list[NDArray[np.float64]],
+) -> tuple[str, list[tuple[NDArray[np.float64], NDArray[np.uint64]]]]: ...
 def generate_json_text(strategies_json: str, cap: int = ...) -> str: ...
 def tournament_json_text(program_json: str, strategies_json: str, cap: int = ...) -> str: ...
 def benchmark_json_text(
