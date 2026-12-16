@@ -481,11 +481,16 @@ class FitProblem:
         document = self.to_document(strategy)
         if _orjson is not None:
             try:
-                return _orjson.dumps(document).decode("utf-8")
+                encoded = _orjson.dumps(document)
             except TypeError:
                 # The standard encoder accepts some inputs orjson refuses,
                 # including np.float64 scalars in model parameters.
                 pass
+            else:
+                # orjson writes non-finite floats as null. Keep the legacy
+                # rejection when null could be read as an unset option.
+                if b"null" not in encoded:
+                    return encoded.decode("utf-8")
         return json.dumps(document)
 
     def save(self, path: Union[str, Path]) -> None:

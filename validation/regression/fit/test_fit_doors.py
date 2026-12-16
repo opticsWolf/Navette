@@ -88,6 +88,19 @@ def test_array_reply_carries_only_simulation_and_kept_points():
     assert np.array_equal(kept, np.flatnonzero((lo <= a.wavelengths) & (a.wavelengths <= hi)))
 
 
+def test_curve_reconstruction_preserves_the_bits_of_a_nonfinite_point():
+    case = problem(1, 3)
+    # Fits reject non-finite residuals. Supply the two reply representations
+    # here to test reconstruction independently of that solver check.
+    doc = json.loads(_fit.evaluate_program_json(case.to_json()))
+    doc["curves"][0]["simulated"][0] = None
+    expected = fitting.FitReport.from_json(doc)
+    program, arrays, section = fitting._program_arrays(case)
+    text, pool = _fit.evaluate_program_arrays(program, arrays)
+    pool[0][0][0] = np.nan
+    assert_same_report(fitting._array_report((text, pool), arrays, section), expected)
+
+
 def test_progress_uses_the_original_dataset_in_the_reply():
     case = windowed()
     expected = json_report(case.to_json(), solve=True)

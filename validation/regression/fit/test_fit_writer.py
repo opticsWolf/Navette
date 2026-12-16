@@ -34,3 +34,10 @@ def test_fit_writer_nonfinite_data_is_rejected():
     case.data[0].values[1] = np.nan
     with pytest.raises(ValueError):
         _fit.evaluate_program_json(case.to_json())
+
+
+def test_fit_writer_nonfinite_option_does_not_become_a_default():
+    case = problem(1, 3)
+    case.parameters[0].lb = np.nan
+    with pytest.raises(ValueError, match="invalid JSON"):
+        _fit.evaluate_program_json(case.to_json())
