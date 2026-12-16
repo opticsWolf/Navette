@@ -164,6 +164,17 @@ def test_hoisted_grid_loads_and_fits_like_per_entry_grid(tmp_path):
         assert_same_report(json_report(json.dumps(hoisted), solve), expected)
 
 
+def test_array_door_inherits_a_pooled_default_grid():
+    case = problem(1, 7)
+    program, arrays, source_section = fitting._program_arrays(case)
+    doc = json.loads(program)
+    section = doc["sections"]["fit"]
+    section["wavelengths"] = section["data"][0].pop("wavelengths")
+    reply = _fit.evaluate_program_arrays(json.dumps(doc), arrays)
+    expected = json_report(case.to_json(), solve=False)
+    assert_same_report(fitting._array_report(reply, arrays, source_section), expected)
+
+
 @pytest.mark.parametrize("kind", ["data", "nk_data"])
 @pytest.mark.parametrize("grid", ["missing", "wrong default", "wrong override"])
 def test_hoisted_grid_rejects_missing_or_mismatched_grid(kind, grid):

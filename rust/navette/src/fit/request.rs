@@ -258,6 +258,10 @@ fn parse_request(text: &str) -> Result<Value, String> {
 
 fn request_from_value(mut raw: Value) -> Result<FitRequest, String> {
     fill_fit_wavelengths(&mut raw)?;
+    load_request(raw)
+}
+
+fn load_request(raw: Value) -> Result<FitRequest, String> {
     // Materials are specs, evaluated on each dataset's own wavelengths;
     // the loader's grid only checks array entries, so any grid will do.
     let grid = data_grid(&raw);
@@ -267,9 +271,17 @@ fn request_from_value(mut raw: Value) -> Result<FitRequest, String> {
 
 // Expand the section default before data_grid computes the material grid.
 pub(crate) fn fill_fit_wavelengths(raw: &mut Value) -> Result<(), String> {
-    let Some(fit) = raw.get_mut("sections").and_then(|s| s.get_mut("fit")) else {
+    let Some(fit) = raw
+        .get_mut("sections")
+        .and_then(|s| s.get_mut("fit"))
+        .and_then(Value::as_object_mut)
+    else {
         return Ok(());
     };
+    fill_section_wavelengths(fit)
+}
+
+fn fill_section_wavelengths(fit: &mut serde_json::Map<String, Value>) -> Result<(), String> {
     let Some(default) = fit.get("wavelengths").filter(|v| !v.is_null()).cloned() else {
         return Ok(());
     };
@@ -319,56 +331,64 @@ pub(crate) fn fill_fit_wavelengths(raw: &mut Value) -> Result<(), String> {
 fn request_from_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<FitRequest, String> {
     let mut raw = parse_request(text)?;
     let mut pool: Vec<_> = arrays.into_iter().map(Some).collect();
-    resolve_arrays(&mut raw, &mut pool, &mut Vec::new())?;
+    resolve_arrays(&mut raw, &mut pool, Slot::Root)?;
     if let Some(i) = pool.iter().position(Option::is_some) {
         return Err(format!("fit request: unused array pool entry {i}"));
     }
-    request_from_value(raw)
+    load_request(raw)
 }
 
-// Some(key) is an object field and None is an array element. Only bulk
-// numeric fields accept markers, including the array arm of sigma.
-fn array_slot(path: &[Option<&str>]) -> bool {
-    matches!(
-        path,
-        [Some("sections"), Some("fit"), Some("wavelengths")]
-            | [
-                Some("sections"),
-                Some("fit"),
-                Some("data"),
-                None,
-                Some("wavelengths" | "values" | "sigma")
-            ]
-            | [
-                Some("sections"),
-                Some("fit"),
-                Some("nk_data"),
-                None,
-                Some("wavelengths")
-            ]
-            | [
-                Some("sections"),
-                Some("fit"),
-                Some("nk_data"),
-                None,
-                Some("columns"),
-                None,
-                Some("values" | "sigma")
-            ]
-            | [
-                Some("sections"),
-                Some("materials"),
-                None,
-                Some("n_data" | "k_data"),
-                Some("wavelengths" | "values")
-            ]
-    )
+// Only bulk numeric fields accept markers, including the array arm of sigma.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Root,
+    Sections,
+    Fit,
+    Spectra,
+    Spectrum,
+    NkDatasets,
+    NkDataset,
+    Columns,
+    Column,
+    Materials,
+    Material,
+    Table,
+    NumericArray,
+    Other,
 }
 
-fn resolve_arrays<'a>(
-    value: &'a mut Value,
+impl Slot {
+    fn field(self, key: &str) -> Self {
+        match (self, key) {
+            (Self::Root, "sections") => Self::Sections,
+            (Self::Sections, "fit") => Self::Fit,
+            (Self::Sections, "materials") => Self::Materials,
+            (Self::Fit, "data") => Self::Spectra,
+            (Self::Fit, "nk_data") => Self::NkDatasets,
+            (Self::NkDataset, "columns") => Self::Columns,
+            (Self::Material, "n_data" | "k_data") => Self::Table,
+            (Self::Fit | Self::Spectrum | Self::NkDataset | Self::Table, "wavelengths")
+            | (Self::Spectrum | Self::Column, "values" | "sigma")
+            | (Self::Table, "values") => Self::NumericArray,
+            _ => Self::Other,
+        }
+    }
+
+    fn element(self) -> Self {
+        match self {
+            Self::Spectra => Self::Spectrum,
+            Self::NkDatasets => Self::NkDataset,
+            Self::Columns => Self::Column,
+            Self::Materials => Self::Material,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn resolve_arrays(
+    value: &mut Value,
     pool: &mut [Option<Vec<f64>>],
-    path: &mut Vec<Option<&'a str>>,
+    slot: Slot,
 ) -> Result<(), String> {
     match value {
         Value::Object(object) if object.contains_key("$pool") => {
@@ -377,10 +397,8 @@ fn resolve_arrays<'a>(
                 .and_then(|i| usize::try_from(i).ok())
                 .filter(|_| object.len() == 1)
                 .ok_or("fit request: invalid array pool marker")?;
-            if !array_slot(path) {
-                return Err(format!(
-                    "fit request: array pool marker in scalar slot {path:?}"
-                ));
+            if slot != Slot::NumericArray {
+                return Err("fit request: array pool marker in scalar slot".into());
             }
             let array = pool
                 .get_mut(i)
@@ -395,18 +413,17 @@ fn resolve_arrays<'a>(
             *value = Value::Array(array.into_iter().map(Value::from).collect());
         }
         Value::Object(object) => {
-            for (key, child) in object {
-                path.push(Some(key));
-                resolve_arrays(child, pool, path)?;
-                path.pop();
+            for (key, child) in object.iter_mut() {
+                resolve_arrays(child, pool, slot.field(key))?;
+            }
+            if slot == Slot::Fit {
+                fill_section_wavelengths(object)?;
             }
         }
         Value::Array(items) => {
-            path.push(None);
             for child in items {
-                resolve_arrays(child, pool, path)?;
+                resolve_arrays(child, pool, slot.element())?;
             }
-            path.pop();
         }
         _ => {}
     }
