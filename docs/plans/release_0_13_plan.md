@@ -38,6 +38,10 @@ Source: `docs/perf/HISTORY.md` §10 item 1.
 
 ### D2. Write the hoisted wavelength grid in saved fit files
 
+**Done for 0.13.0.** `shared_grid=` defaults to `False`, so default files still
+load in 0.12.2. Only the document writer hoists; the per-dataset `to_json()` and
+`FitProblem.to_json()` do not.
+
 0.12.3 teaches the reader a section-level `fit.wavelengths` that `data[]` and
 `nk_data[]` entries may omit, but writes nothing new
 (`docs/plans/release_0_12_3_plan.md` §3). Writing it is a file-format change,

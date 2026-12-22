@@ -20,6 +20,10 @@ All notable changes to Navette are recorded here. Work items reference
 - **`curves="full" | "none"` on `fit()` and `evaluate()`.** `"none"` leaves
   `FitReport.curves` empty and skips the simulation that fills it. The default
   is `"full"`, and the rest of the report is the same bit for bit.
+- **A shared wavelength grid in saved fits.** `FitProblem.save(path,
+  shared_grid=True)` and `to_document(shared_grid=True)` write the grid once as
+  `fit.wavelengths` when every `data` and `nk_data` entry has the same one. The
+  default stays `False`: files with a shared grid need 0.12.3 or later.
 - **A warning for old files with Kramers-Kronig models.** Documents that use
   `TaucLorentz`, `CodyLorentz`, `UBF` or `BSplineEps` are now saved with
   `kk_transform: 2`, and loading one without it warns that its parameters may

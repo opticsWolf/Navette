@@ -414,6 +414,29 @@ def _read_fit_datasets(section: Mapping[str, Any], kind: str, constructor):
     return datasets
 
 
+def _hoist_shared_grid(section: Dict[str, Any], datasets: Sequence[Any]) -> None:
+    def same_grid(a: ArrayLike, b: ArrayLike) -> bool:
+        a = np.ascontiguousarray(a, dtype=np.float64).ravel()
+        b = np.ascontiguousarray(b, dtype=np.float64).ravel()
+        return a.shape == b.shape and np.array_equal(a.view(np.uint64), b.view(np.uint64))
+
+    if not datasets or not all(same_grid(d.wavelengths, datasets[0].wavelengths)
+                               for d in datasets[1:]):
+        return
+    entries = section.get("data", []) + section.get("nk_data", [])
+    grid = entries[0]["wavelengths"]
+    rebuilt: Dict[str, Any] = {}
+    for key, value in section.items():
+        if key in ("data", "nk_data"):
+            if "wavelengths" not in rebuilt:
+                rebuilt["wavelengths"] = grid
+            value = [{k: v for k, v in entry.items() if k != "wavelengths"}
+                     for entry in value]
+        rebuilt[key] = value
+    section.clear()
+    section.update(rebuilt)
+
+
 @dataclass
 class FitProblem:
     """What to fit: a model, its samples, the data, the scalars that move.
@@ -448,8 +471,8 @@ class FitProblem:
         """The program's ``fit`` section; ``strategy`` replaces the problem's."""
         return self._fit_section(strategy)
 
-    def _fit_section(self, strategy: Optional[Strategy], encode: Optional[_ArrayEncoder] = None
-                     ) -> Dict[str, Any]:
+    def _fit_section(self, strategy: Optional[Strategy], encode: Optional[_ArrayEncoder] = None,
+                     *, shared_grid: bool = False) -> Dict[str, Any]:
         strategy = strategy if strategy is not None else self.strategy
         section: Dict[str, Any] = {
             "parameters": [p.to_json() for p in self.parameters],
@@ -464,6 +487,8 @@ class FitProblem:
         if self.nk_data:
             section["nk_data"] = [d.to_json() if encode is None else d._to_document(encode)
                                   for d in self.nk_data]
+        if shared_grid:
+            _hoist_shared_grid(section, [*self.data, *self.nk_data])
         if self.ties:
             section["ties"] = [t.to_json() for t in self.ties]
         if self.smoothness:
@@ -476,14 +501,22 @@ class FitProblem:
             section["strategy"] = strategy.to_json()
         return section
 
-    def to_document(self, strategy: Optional[Strategy] = None) -> Dict[str, Any]:
+    def to_document(self, strategy: Optional[Strategy] = None, *,
+                    shared_grid: bool = False) -> Dict[str, Any]:
         """The program document (schema v4) this problem is.
+
+        With ``shared_grid=True``, when every ``data`` and ``nk_data`` entry
+        has the same wavelength grid (same length, bit-identical float64
+        values), the grid is written once as ``sections.fit.wavelengths`` and
+        left out of the entries. Differing grids, or no datasets, write the
+        ordinary per-entry form. Files with the section grid need navette
+        0.12.3 or later to load.
 
         With a ``TaucLorentz``, ``CodyLorentz``, ``UBF`` or ``BSplineEps``
         material it is marked ``kk_transform``, which navette 0.12.3 and
         earlier refuse: they would compute a different n.
         """
-        return self._to_document(self.fit_section(strategy))
+        return self._to_document(self._fit_section(strategy, shared_grid=shared_grid))
 
     def _to_document(self, fit_section: Dict[str, Any]) -> Dict[str, Any]:
         if "fit" in self.model:
@@ -515,9 +548,16 @@ class FitProblem:
                     return encoded.decode("utf-8")
         return json.dumps(document)
 
-    def save(self, path: Union[str, Path]) -> None:
-        """Write the problem as a JSON program file."""
-        Path(path).write_text(json.dumps(self.to_document(), indent=1), encoding="utf-8")
+    def save(self, path: Union[str, Path], *, shared_grid: bool = False) -> None:
+        """Write the problem as a JSON program file.
+
+        ``shared_grid=True`` writes one ``sections.fit.wavelengths`` when every
+        dataset shares the grid, as :meth:`to_document` describes; such files
+        need navette 0.12.3 or later to load. The default keeps each entry's
+        wavelengths.
+        """
+        document = self.to_document(shared_grid=shared_grid)
+        Path(path).write_text(json.dumps(document, indent=1), encoding="utf-8")
 
     @classmethod
     def from_document(cls, doc: Mapping[str, Any]) -> "FitProblem":

@@ -377,8 +377,14 @@ its χ².
 saved document, `sections.fit.wavelengths` supplies the grid for entries
 in `data` and `nk_data` that omit their own `wavelengths`. An entry's
 explicit grid takes precedence. The chosen grid must have one wavelength
-per measured value in the spectrum or in each `nk_data` column. The
-0.12.3 writer includes the wavelengths in each entry.
+per measured value in the spectrum or in each `nk_data` column.
+`problem.to_document(shared_grid=True)` and `problem.save(path, shared_grid=True)`
+write the grid once at `sections.fit.wavelengths` when every `data` and
+`nk_data` entry shares the same grid (same length, bit-identical float64
+values), and leave `wavelengths` out of the entries; with differing grids,
+or no datasets, they write the ordinary per-entry form. The default
+`shared_grid=False` keeps each entry's wavelengths. Hoisted files need
+navette 0.12.3 or later to load.
 
 This is the shape a file holds. At run time `fit()` and `evaluate()` send
 the same document with each numeric array replaced by a `{"$pool": i}`
