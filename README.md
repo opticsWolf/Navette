@@ -355,7 +355,7 @@ contract, and the reference half of the two-door regression test. The text
 they take is written by `FitProblem.to_json()`, which uses `orjson` when it
 is importable and falls back to `json` when `orjson` refuses the document or
 would spell a non-finite value as `null` (which an unset option must not
-silently accept); `orjson` is an optional accelerator, not a dependency.
+silently accept); `orjson` is an optional accelerator, not a dependency, and is installed with `pip install navette[fast]`.
 `save()` stays on the standard library writer, so saved files are
 byte-stable.
 
