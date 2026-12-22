@@ -591,6 +591,8 @@ The reference-oracle dependence is broken for one KK-family model. `TaucLorentz`
 
 Methodological note: my first two PV schemes (fixed exclusion window, naive pair masking that dropped the + branch for u > E) were themselves wrong by 20–55 % — the analytic-Lorentz validation step is what caught *my* harness, which is exactly why the oracle chain (analytic case → quadrature → engine) matters.
 
+**Correction (issue #8):** the ~1 % residual was not a property of the FFT grid. It came from three errors in `kk_fft`: the result was read back one sample low, the odd extension had no sample at E = 0, and the kernel was periodic. With those fixed, ε₁ agrees with the analytic Lorentz pair to about 1e-5 of its peak on the same grid size, and `tauc_check.py` is down from 1.1 % to 0.04 %, which is the error of its own quadrature. The table above records the state before the fix.
+
 **Code-level read of the sibling kernels** (`cody_lorentz.rs`, `ubf.rs`, `forouhi_bloomer.rs` — first read of these files):
 * All KK-family models share the same `kk::kk_fft` path (documented in each module header) — so this first-principles validation of the KK machinery transfers to Cody-Lorentz, UBF, and FB at the transform level; their closed-form ε₂ generators remain parity-pinned only.
 * Cody-Lorentz ε₂: band region above Eₜ with the Cody factor (E−Eg)²/((E−Eg)²+Ep²), C⁰-matched Urbach tail below Eₜ (amplitude summed over oscillators at Eₜ) — the Ferlauto-style construction, with overflow-safe softplus in UBF (x>50 / x<−50 guards) and exact γ∈{0.5,1,2} fast paths. No red flags spotted; the guard style is consistent with the codebase's one-sided-invariant pattern (worth the same FD spot-check as §19 someday, low priority).

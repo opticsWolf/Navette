@@ -90,6 +90,11 @@ Oscillator rows are plain tuples in native order — `(E0, Γ, f)` for
 `TaucLorentz`, `(Eg, A, B, C)` for the Forouhi-Bloomer `ib` rows. `UBF`
 takes dicts because its six fields have names. Energies are eV.
 
+`CodyLorentz`, `TaucLorentz`, `UBF` and `BSplineEps` returned a slightly wrong
+n up to 0.12.3 (typically 3e-3 to 1.3e-2 near the absorption edge, issue #8).
+Parameters taken from the literature need no change. Parameters **fitted** with
+0.12.3 or earlier absorbed the error: refit them to the original data.
+
 ## Transparent dispersion: Cauchy and Sellmeier
 
 ```python

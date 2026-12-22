@@ -225,6 +225,8 @@ def complex_refractive_index(self, wavelength=None):
 The three-representation dance (`_osc_params` list ↔ flat keys `E0_0,…` ↔ Numba array) is orchestration, runs once per mutation, and is not on the hot path. Leave it. Rust only ever receives the final `(N_osc, k)` array. This applies identically to Lorentz, Drude-Lorentz, Cody-Lorentz, and UBF.
 
 ### FFT Kramers-Kronig (Cody-Lorentz / UBF) — the one fiddly port
+> **Superseded (issue #8).** This describes the original port, which copied three errors from the NumPy reference: the read-back below should start at `n + 1`, the odd extension needs a sample at E = 0, and the `-i` multiplier is a periodic kernel. `kk.rs` now convolves with 2/(π·m) at odd lags; its module header is the current description.
+
 Today: build odd-extended buffer, `np.fft.rfft`, multiply positive freqs by `-i`, `np.fft.irfft`, slice. Port with **`realfft`** (built on `rustfft`). Two things must match NumPy exactly or golden tests fail:
 
 - **Normalization.** NumPy `rfft` is unnormalized forward; `irfft` divides by `n`. `realfft`'s forward is also unnormalized, but its inverse is *also* unnormalized — so you must divide the inverse output by `_KK_M` yourself.
