@@ -179,11 +179,28 @@ def test_refusals():
          {"window": (300, 900), "data": [measured(CASES["tauc"])]}),
         ("matches none", (fitted, "refit_curve"), {"window": (300, 900), "hold": ["E0"]}),
         ("nothing to refit", (fitted, "refit_curve"), {"window": (300, 900), "hold": ["*"]}),
+        ("nothing to refit", ({"model": "Looyenga", "params": {
+            "host": fitted, "inclusion": AIR, "fraction": 0.2}}, "refit_curve"),
+         {"window": (300, 900), "hold": ["*"]}),
         ("no effect", (fitted, "keep"), {"window": (300, 900), "hold": ["Eg"]}),
+        ("no effect", (fitted, "keep"), {"window": (300, 900), "sigma": (1e-3, 1e-2)}),
+        ("no effect", (fitted, "keep"), {"window": (300, 900), "lsq": {"max_iterations": 9}}),
+        ("sigma from the datasets", (fitted, "refit_data"),
+         {"data": [measured(CASES["tauc"])], "sigma": (1e-3, 1e-2)}),
         ("0.01-80 eV", (fitted, "keep"), {"window": (10, 900)}),
     ]:
         with pytest.raises(ValueError, match=match):
             convert_kk(*args, **kwargs)
+
+
+def test_a_null_epsilon_inf_is_an_omitted_one():
+    params = {"Eg": 1.6, "osc": [[120.0, 3.5, 2.5]]}
+    omitted, null = ({"model": "TaucLorentz", "params": {**params, **extra}}
+                     for extra in ({}, {"epsilon_inf": None}))
+    wl = np.linspace(300, 1200, 31)
+    np.testing.assert_array_equal(legacy_kk_nk(null, wl), legacy_kk_nk(omitted, wl))
+    a, b = (convert_kk(s, "refit_curve", wavelengths=wl) for s in (omitted, null))
+    assert a.spec == b.spec and "epsilon_inf" in b.parameters
 
 
 def program():
@@ -231,6 +248,28 @@ def test_document():
     assert eps["lb"] <= eps["value"] <= eps["ub"] == 9.0
     assert eg == given["sections"]["fit"]["parameters"][1]
     json.dumps(out)
+
+
+def test_document_names_the_priors_it_leaves():
+    doc = program()
+    old = CASES["tauc"]["fitted"]["params"]["Eg"]
+    fit = doc["sections"]["fit"]
+    fit["parameters"] = [
+        {"addr": "material[aSi].Eg", "value": old, "prior": [old, 1e-3]},
+        {"select": "material[*].osc*", "prior": [3.0, 1.0]},
+        {"addr": "material[alloy].Eg", "prior": [1.6, 0.1]},
+    ]
+    out, reports = convert_kk_document(
+        doc, {"aSi": "refit_data", "alloy": "keep"}, window=(300, 1200))
+    own, selected = reports["aSi"].notes
+    assert "material[aSi].Eg" in own and f"{old:.6g}" in own and own in reports["aSi"].summary()
+    assert "material[*].osc*" in selected
+    assert reports["alloy"].notes == []
+    assert out["sections"]["fit"]["parameters"][0]["prior"] == [old, 1e-3]
+    # A material's own option that its mode does not use is refused.
+    with pytest.raises(ValueError, match="sigma from the datasets"):
+        convert_kk_document(doc, {"aSi": {"mode": "refit_data", "sigma": (1e-3, 1e-3)},
+                                  "alloy": "keep"}, window=(300, 1200))
 
 
 def test_document_shared_and_own_options():

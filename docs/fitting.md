@@ -288,6 +288,9 @@ doc, reports = convert_kk_document(json.loads(text), {
   error into them.
 - Single parameters can move a lot, above all in `UBF`, while the curve
   barely changes. `hold` keeps the ones you name.
+- `convert_kk_document` updates start values and bounds in the `fit` section
+  but leaves every `prior` as it is. The report names those on converted
+  parameters: one centred on an old fitted value would pull the next fit back.
 - Convert a file once. It does not record that it was converted.
 - Film thicknesses and other scalars fitted together with such a material
   also absorbed part of the error. Rerun those fits.

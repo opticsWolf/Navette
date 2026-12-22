@@ -48,6 +48,7 @@ Path = Tuple[Union[str, int], ...]
 
 _HC_EV_NM = 1239.8419843320028  # `materials::units::HC_EV_NM`
 _CURVE_POINTS = 201
+_SIGMA = (1e-3, 1e-3)  # of n and k in `refit_curve`
 _BOUND_FACTOR = 4.0
 _MAX_RESTARTS = 4
 # `LmTermination::is_converged`, as `FitReport.termination` spells it.
@@ -93,7 +94,7 @@ def legacy_kk_nk(spec: SpecLike, wavelength_nm: Any) -> np.ndarray:
     Models that do not use the transform come out as they do now; an EMA or
     ``Roughness`` spec mixes its constituents' old values.
     """
-    spec = _plain(spec)
+    spec = _plain_spec(spec)
     wl = np.asarray(wavelength_nm, dtype=np.float64)
     if wl.ndim != 1 or wl.size == 0:
         raise ValueError("wavelength_nm must be a non-empty 1-D array")
@@ -131,6 +132,18 @@ def _plain(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     return value
+
+
+def _plain_spec(spec: SpecLike) -> Dict[str, Any]:
+    """``spec`` as plain data. A program file may hold ``epsilon_inf: null``
+    for the default; ``evaluate`` wants it absent."""
+    out = _plain(spec)
+    out.setdefault("params", {})
+    for _, leaf in _kk_leaves(out):
+        params = leaf.get("params", {})
+        if params.get("epsilon_inf", 1.0) is None:
+            del params["epsilon_inf"]
+    return out
 
 
 def _get(tree: Any, path: Path) -> Any:
@@ -423,7 +436,7 @@ def convert_kk(
     data: Sequence[NkDataset] = (),
     wavelengths: Optional[Any] = None,
     window: Optional[Tuple[float, float]] = None,
-    sigma: Tuple[float, float] = (1e-3, 1e-3),
+    sigma: Optional[Tuple[float, float]] = None,
     hold: Sequence[str] = (),
     lsq: Optional[Mapping[str, Any]] = None,
 ) -> KkConversion:
@@ -438,7 +451,8 @@ def convert_kk(
     or, failing that, ``window``, a range in nm that is sampled evenly.
 
     For ``refit_curve`` give the ``wavelengths`` of the original measurement,
-    the ``sigma`` of n and k if the fit weighted them differently, and as
+    the ``sigma`` of n and k (1e-3 each by default) if the fit weighted them
+    differently, and as
     ``hold`` the parameters it did not free. If that fit had converged, the
     result is then as good as a refit to the measurement: the corrected
     parameters are the ones the old fit would have answered with ``spec``. On
@@ -459,8 +473,13 @@ def convert_kk(
     """
     if mode not in MODES:
         raise ValueError(f"mode {mode!r}: use one of {MODES}")
-    old = _plain(spec)
-    old.setdefault("params", {})
+    if mode == "refit_data" and sigma is not None:
+        raise ValueError("refit_data takes sigma from the datasets")
+    if mode == "keep" and (sigma is not None or hold or lsq):
+        raise ValueError("keep moves no parameter; sigma, hold and lsq have no effect")
+    if sigma is None:
+        sigma = _SIGMA
+    old = _plain_spec(spec)
     leaves = list(_kk_leaves(old))
     if not leaves:
         raise ValueError(f"{old['model']} does not use the Kramers-Kronig transform; "
@@ -486,8 +505,6 @@ def convert_kk(
         target = [NkDataset("curve", "material", wl, {"n": (nk.real, sigma[0]),
                                                       "k": (nk.imag, sigma[1])})]
     if mode == "keep":
-        if hold:
-            raise ValueError("keep moves no parameter; hold has no effect")
         return KkConversion(mode, copy.deepcopy(old), residuals=_residuals(old, old, target))
 
     # An omitted epsilon_inf is 1, and has to exist to be fitted.
@@ -518,7 +535,9 @@ def convert_kk(
             moved.update({f"{prefix}.{a}": m for a, m in part.parameters.items()})
             notes += [f"{prefix}: {note}" for note in part.notes]
             methods.add(part.method)
-        method = methods.pop() if len(methods) == 1 else "mixed" if methods else None
+        if not moved:
+            raise ValueError("nothing to refit: every parameter is zero or held")
+        method = methods.pop() if len(methods) == 1 else "mixed"
         return KkConversion(mode, new, moved, _residuals(old, new, target),
                             method=method, notes=notes)
 
@@ -544,7 +563,8 @@ def convert_kk(
                          "parameters that are free here; expect a larger error")
         else:
             new, fit = better, None
-    if fit is not None and fit.termination not in _CONVERGED:
+    # "Stalled" is the usual end of a fit with nothing left to gain.
+    if fit is not None and fit.termination not in (*_CONVERGED, "Stalled"):
         notes.append(f"the refit did not converge ({fit.termination})")
     after = _scalars(new)
     moved = {a: (scalars[a][1], after[a][1]) for a in freed}
@@ -592,6 +612,8 @@ def convert_kk_document(
     the document's own ``fit.nk_data`` when there are none. Start values and
     bounds in the ``fit`` section are updated for the parameters that moved: a
     ``value`` is replaced, a bound that the new value crosses is widened to it.
+    A ``prior`` is left alone, since it may come from the literature, and named
+    in the report's ``notes``.
 
     Returns the converted document and ``{material: KkConversion}``; the given
     document is not modified. Convert a document once: the file does not
@@ -641,10 +663,17 @@ def convert_kk_document(
         reports[name] = report
         for p in fit_section.get("parameters", []):
             addr = p.get("addr") or ""
+            if p.get("select") and p.get("prior") is not None and report.parameters:
+                report.notes.append(f"the fit section has a prior at {p['prior'][0]:.6g} on "
+                                    f"{p['select']!r}; if that covers this material, check it")
             move = (report.parameters.get(addr[len(name) + 11:])
                     if addr.startswith(f"material[{name}].") else None)
             if move is None:
                 continue
+            if p.get("prior") is not None:
+                report.notes.append(f"the fit section still has a prior at {p['prior'][0]:.6g} on "
+                                    f"{addr}, now {move[1]:.6g}; a new fit is pulled towards it. "
+                                    "Move it if it came from the old fit")
             if p.get("value") is not None:
                 p["value"] = move[1]
             if p.get("lb") is not None:
