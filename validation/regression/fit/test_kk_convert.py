@@ -19,8 +19,10 @@ from navette.materials import MaterialSpec, evaluate
 CASES = json.loads((Path(__file__).parent / "golden" / "kk_0_12_3.json").read_text("utf-8"))
 AIR = {"model": "Konstant", "params": {"n": 1.0, "k": 0.0}}
 #: Largest |n - n_true| after `refit_curve`; the old fits are 4e-3 to 6e-2 off.
-CURVE_TOL = {"tauc": 3e-4, "tauc_two": 2e-4, "tauc_noisy": 1.5e-3, "cody": 8e-4,
-             "ubf": 1.2e-3, "ubf_two": 4e-3, "bspline": 1.2e-3}
+CURVE_TOL = {"tauc": 1e-6, "tauc_two": 1e-6, "tauc_noisy": 1.5e-3, "cody": 2e-6,
+             "ubf": 1e-6, "ubf_two": 4e-3, "bspline": 1.2e-3}
+#: The cases whose old fit had not reached its optimum.
+UNCONVERGED = {"ubf_two", "bspline"}
 
 
 def nk(curve):
@@ -64,6 +66,18 @@ def test_refit_to_the_data_recovers_the_truth(named):
         assert states["converted"][0] < states["old"][0]
 
 
+def test_refit_to_the_data_gets_past_its_first_bounds():
+    case = CASES["ubf"]
+    far = copy.deepcopy(case["truth"])
+    far["params"]["osc"][0]["A"] *= 6.0
+    data = [measured(case)]
+    once = convert_kk(far, "refit_data", data=data, lsq={"max_iterations": 200})
+    assert "osc[0].A stopped at its bound, 0.25 times the old value" in once.notes
+    r = convert_kk(far, "refit_data", data=data)
+    assert off(r.spec, case) < 1e-6 < off(once.spec, case)
+    assert r.notes == []
+
+
 def test_refit_to_the_old_curve_recovers_the_truth(named):
     name, case = named
     given = copy.deepcopy(case["fitted"])
@@ -74,7 +88,31 @@ def test_refit_to_the_old_curve_recovers_the_truth(named):
         assert off(r.spec, case) < 0.2 * off(case["fitted"], case)
     # The old fit in the old transform is on the old curve by definition.
     assert max(top for s in r.residuals.values() for _, top in [s["old"]]) == 0.0
-    assert r.fit is not None and r.fit.termination in r.summary()
+    if name in UNCONVERGED:
+        assert r.method == "curve" and r.fit is not None
+        assert "not at an optimum" in r.notes[0] and r.notes[0] in r.summary()
+    else:
+        assert (r.method, r.fit, r.notes) == ("optimum", None, [])
+
+
+def test_refit_to_the_old_curve_is_as_good_as_the_noisy_data():
+    case = CASES["tauc_noisy"]
+    curve = convert_kk(case["fitted"], "refit_curve", wavelengths=case["wavelengths"])
+    data = convert_kk(case["fitted"], "refit_data", data=[measured(case)])
+    wl = np.array(case["wavelengths"])
+    # Closer to each other than to the truth: what is left is the noise.
+    apart = np.abs(evaluate(curve.spec, wl) - evaluate(data.spec, wl)).max()
+    assert apart < 0.2 * off(data.spec, case)
+
+
+def test_a_nested_refit_reports_its_trouble():
+    case = CASES["ubf_two"]
+    mix = {"model": "Bruggeman", "params": {"host": case["fitted"], "inclusion": CASES["tauc"]["fitted"],
+                                            "fraction": 0.2}}
+    r = convert_kk(mix, "refit_curve", wavelengths=np.linspace(300, 1200, 61),
+                   lsq={"max_iterations": 1})
+    assert any(n.startswith("host: the refit did not converge (MaxIterations)") for n in r.notes)
+    assert all(n in r.summary() for n in r.notes)
 
 
 def test_keep_changes_nothing_and_reports_the_shift():

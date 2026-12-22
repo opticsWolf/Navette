@@ -253,7 +253,7 @@ mode, because the parameters do not show where they came from:
 |---|---|---|
 | `keep` | the literature, other software | unchanged; the report shows how far n moves |
 | `refit_data` | a navette fit, measured n, k at hand | refitted to the data; the best option |
-| `refit_curve` | a navette fit, measurement gone | refitted to the curve the old version returned |
+| `refit_curve` | a navette fit, measurement gone | recovered from the old fit's optimum, or refitted to the curve the old version returned |
 
 ```python
 from navette.fit import convert_kk, convert_kk_document
@@ -269,10 +269,19 @@ doc, reports = convert_kk_document(json.loads(text), {
 }, window=(300, 1200))
 ```
 
-- For `refit_curve`, pass the `wavelengths` of the original measurement,
-  and the `sigma` of n and k if they were weighted differently. On those
-  points the refit lands within 5e-5 to 2e-3 of the true constants in the
-  test cases. A `window` alone (an even grid) can be ten times worse.
+- For `refit_curve`, pass the exact `wavelengths` of the original
+  measurement, the `sigma` of n and k if they were weighted differently, and
+  in `hold` the parameters the old fit kept fixed. A converged least-squares
+  fit meets one equation per free parameter, and that is enough to work out
+  the corrected parameters without the measurement: in the test cases they
+  are as good as a refit to it. The report then says `method: optimum`.
+- If the old fit had not converged, or a parameter sat at its bound, those
+  equations have no solution. The converter falls back to a plain refit to the
+  old curve (`method: curve`) and adds a note. That is common for `UBF` with
+  two or more oscillators; errors of 1e-3 to 2e-2 are typical, so use
+  `refit_data` there if you can.
+- A `window` alone samples evenly in wavelength. If the measurement had other
+  points the error can be ten times larger or more, up to 2e-2 for `UBF`.
 - The converted curve does not match the old one exactly, and should not:
   the old fit missed the measurement where the transform was wrong.
 - Never use `refit_curve` on literature parameters. It would build the old

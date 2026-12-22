@@ -13,7 +13,8 @@ All notable changes to Navette are recorded here. Work items reference
   `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps` parameters fitted with
   0.12.3 or earlier over to the corrected transform (below): `keep`,
   `refit_data` or `refit_curve`, for single specs, nested ones and whole
-  program files. `legacy_kk_nk` returns what 0.12.3 did. See
+  program files. Where the old fit had converged, `refit_curve` is as good as a
+  refit to the measurement. `legacy_kk_nk` returns what 0.12.3 did. See
   `docs/fitting.md` section 5.
 
 ### Fixed

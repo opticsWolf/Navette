@@ -17,7 +17,10 @@ modes. The parameters alone do not say which one is right:
     are at hand. Refits to them.
 ``"refit_curve"``
     The parameters were fitted with navette <= 0.12.3 and the measurement is
-    gone. Refits to the curve the old version returned (:func:`legacy_kk_nk`).
+    gone. Recovers what the old fit says about it: where the old fit reached
+    its optimum, the parameters it would have given with the corrected
+    transform, otherwise a refit to the curve the old version returned
+    (:func:`legacy_kk_nk`).
 """
 
 from __future__ import annotations
@@ -46,6 +49,9 @@ Path = Tuple[Union[str, int], ...]
 _HC_EV_NM = 1239.8419843320028  # `materials::units::HC_EV_NM`
 _CURVE_POINTS = 201
 _BOUND_FACTOR = 4.0
+_MAX_RESTARTS = 4
+# `LmTermination::is_converged`, as `FitReport.termination` spells it.
+_CONVERGED = ("Gradient", "Step", "Cost", "Converged", "NoFreeParameters")
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +194,13 @@ def _strip_params(text: str) -> str:
 class KkConversion:
     """What :func:`convert_kk` did to one material.
 
+    ``method`` says how ``refit_curve`` arrived at the spec: ``"optimum"``,
+    from the condition that the old fit was at its least-squares optimum, or
+    ``"curve"``, a plain refit to the old curve, used where that condition has
+    no solution (``"mixed"`` when the constituents of a nested spec differ).
+    ``notes`` lists what makes the result less certain: an old fit that had not
+    converged, a refit that did not, a parameter at its bound.
+
     ``residuals`` holds, per target dataset and quantity, the ``(rms, max)``
     distance to the target for ``"old"`` (the given parameters as
     navette <= 0.12.3 evaluated them), ``"kept"`` (the same parameters now)
@@ -204,7 +217,10 @@ class KkConversion:
     #: ``{address: (old, new)}`` for every number that was free.
     parameters: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     residuals: Dict[Tuple[str, str], Dict[str, Tuple[float, float]]] = field(default_factory=dict)
+    #: The least-squares report; ``None`` for ``"optimum"`` and nested specs.
     fit: Optional[FitReport] = None
+    method: Optional[str] = None
+    notes: List[str] = field(default_factory=list)
 
     @property
     def largest_move(self) -> Tuple[Optional[str], float]:
@@ -222,14 +238,15 @@ class KkConversion:
         for (dataset, quantity), states in self.residuals.items():
             cells = "  ".join(f"{s} {rms:.1e} ({top:.1e})" for s, (rms, top) in states.items())
             lines.append(f"  {dataset} {quantity:<4}  {cells}")
+        if self.method is not None:
+            lines.append(f"  method: {self.method}")
         if self.fit is not None:
             lines.append(f"  fit: {self.fit.termination}, {self.fit.evals} evals")
-            bound = {p.addr for p in self.fit.parameters if p.at_bound}
-            width = max((len(a) for a in self.parameters), default=0)
-            for addr, (old, new) in self.parameters.items():
-                mark = "  AT BOUND" if any(b.endswith(f"].{addr}") for b in bound) else ""
-                lines.append(f"  {addr:<{width}}  {old:12.6g} -> {new:12.6g}  "
-                             f"({100.0 * (new - old) / abs(old):+.1f} %){mark}")
+        width = max((len(a) for a in self.parameters), default=0)
+        for addr, (old, new) in self.parameters.items():
+            lines.append(f"  {addr:<{width}}  {old:12.6g} -> {new:12.6g}  "
+                         f"({100.0 * (new - old) / abs(old):+.1f} %)")
+        lines += [f"  NOTE: {note}" for note in self.notes]
         return "\n".join(lines)
 
 
@@ -294,6 +311,111 @@ def _free_parameters(name: str, scalars: Mapping[str, Tuple[Path, float]], hold:
     return out
 
 
+def _at_old_optimum(start: Mapping[str, Any], near: Mapping[str, Any], names: Sequence[str],
+                    wl: np.ndarray, sigma: Tuple[float, float]) -> Optional[Dict[str, Any]]:
+    """The parameters whose corrected curve the old fit would have answered
+    with ``start``, or ``None`` when there are none.
+
+    The old fit ended where its residual was orthogonal to the old model's
+    derivatives: ``Jᵀ (measured - old curve) = 0``, one equation per free
+    parameter, with everything but ``measured`` known. Asking the corrected
+    curve to satisfy them in place of the measurement gives the parameters
+    back. Fitting it to the old curve instead would also fit the part of the
+    old misfit that the corrected model can follow.
+    """
+    from scipy.optimize import least_squares
+
+    scalars = _scalars(start)
+    paths = [scalars[a][0] for a in names]
+    v = np.array([scalars[a][1] for a in names])
+    guess = _scalars(near)
+    weight = 1.0 / np.concatenate([np.broadcast_to(s, wl.shape) for s in sigma])
+    eye = np.eye(v.size)
+    step = 1e-5  # relative, central differences
+
+    def spec_at(u: np.ndarray) -> Dict[str, Any]:
+        out = copy.deepcopy(dict(start))
+        for path, x in zip(paths, u * v):
+            _set(out, path, float(x))
+        return out
+
+    def rows(model: Any, u: np.ndarray) -> np.ndarray:
+        nk = model(spec_at(u), wl)
+        return np.concatenate([nk.real, nk.imag]) * weight
+
+    def slopes(model: Any, u: np.ndarray) -> np.ndarray:
+        return np.stack([(rows(model, u + step * e) - rows(model, u - step * e)) / (2.0 * step)
+                         for e in eye], axis=1)
+
+    old = rows(legacy_kk_nk, np.ones_like(v))
+    basis, s, _ = np.linalg.svd(slopes(legacy_kk_nk, np.ones_like(v)), full_matrices=False)
+    if s.size < v.size or s[-1] < 1e-9 * s[0]:
+        # A parameter without effect: the old fit had left the region where the
+        # model means something, and its equations no longer pin the others.
+        return None
+    basis = basis.T
+    prior = 0.1  # for the combinations the old curve hardly depends on
+    lo, hi = 1.0 / _BOUND_FACTOR, _BOUND_FACTOR
+    u0 = np.clip([guess[a][1] / x for a, x in zip(names, v)], 1.01 * lo, 0.99 * hi)
+    try:
+        res = least_squares(
+            lambda u: np.concatenate([basis @ (rows(evaluate, u) - old), prior * (u - 1.0)]), u0,
+            lambda u: np.concatenate([basis @ slopes(evaluate, u), prior * eye]),
+            bounds=(lo, hi), x_scale="jac", max_nfev=80)
+    except ValueError:  # a trial point the model refuses
+        return None
+    # As many equations as unknowns: unless they are met, the old fit was not
+    # at an optimum (it ran out of iterations, or a parameter sat at a bound).
+    miss = rows(evaluate, res.x) - old
+    if np.linalg.norm(basis @ miss) > max(0.02 * np.linalg.norm(miss), 0.5):
+        return None
+    # The old misfit is about as large as the plain refit leaves it. A root
+    # much further from the old curve is a spurious one.
+    plain = rows(evaluate, np.array([guess[a][1] for a in names]) / v) - old
+    if np.linalg.norm(miss) > 1.5 * np.linalg.norm(plain) + 0.5:
+        return None
+    return spec_at(res.x)
+
+
+def _settled(report: FitReport) -> bool:
+    return report.termination in _CONVERGED and not any(p.at_bound for p in report.parameters)
+
+
+def _refit_data(start: Mapping[str, Any], data: Sequence[NkDataset], name: str,
+                free: List[Parameter], hold: Sequence[str], lsq: Optional[Mapping[str, Any]]
+                ) -> Tuple[Dict[str, Any], FitReport]:
+    """``fit_dispersion``, taken up again from where it stopped, with bounds
+    around the new values, while it stops early and still improves. An old fit
+    of several overlapping oscillators can be further off than one round of
+    bounds reaches."""
+    new, report = fit_dispersion(start, data, free, lsq)
+    if {"max_iterations", "max_evals"} & set(lsq or {}):
+        return new, report  # the caller's budget is for one run
+    for _ in range(_MAX_RESTARTS):
+        if _settled(report):
+            break
+        again, second = fit_dispersion(
+            new, data, _free_parameters(name, _scalars(new), hold, prior=False), lsq)
+        gain = report.chi2_reduced - second.chi2_reduced
+        if not gain >= 0.0:
+            break
+        done = gain <= 0.01 * report.chi2_reduced
+        new, report = again, second
+        if done:
+            break
+    return new, report
+
+
+def _bound_notes(fit: Optional[FitReport], moved: Mapping[str, Tuple[float, float]]) -> List[str]:
+    if fit is not None:
+        at = [p.addr.split("].", 1)[1] for p in fit.parameters if p.at_bound]
+    else:
+        at = [a for a, (old, new) in moved.items()
+              if min(abs(new / old - 1.0 / _BOUND_FACTOR), abs(new / old - _BOUND_FACTOR)) < 1e-4]
+    return [f"{a} stopped at its bound, {moved[a][1] / moved[a][0]:.3g} times the old value"
+            for a in at if a in moved]
+
+
 def convert_kk(
     spec: SpecLike,
     mode: str,
@@ -316,14 +438,19 @@ def convert_kk(
     or, failing that, ``window``, a range in nm that is sampled evenly.
 
     For ``refit_curve`` give the ``wavelengths`` of the original measurement,
-    and the ``sigma`` of n and k if the fit weighted them differently. The old
-    fit's deviation from the measurement averages out on exactly those points
-    and weights, so the refit lands up to ten times closer to the measured
-    constants than on another grid. Outside the original range the old curve
-    means nothing.
+    the ``sigma`` of n and k if the fit weighted them differently, and as
+    ``hold`` the parameters it did not free. If that fit had converged, the
+    result is then as good as a refit to the measurement: the corrected
+    parameters are the ones the old fit would have answered with ``spec``. On
+    another grid the error can be ten times larger or more. Outside the
+    original range the old curve means nothing. If the old fit had not
+    converged, ``notes`` says so and the result is a plain refit to the old
+    curve.
 
     A refit frees the nonzero numbers of the Kramers-Kronig models, except a
-    spline's energies, between a quarter and four times their value. ``hold``
+    spline's energies, between a quarter and four times their value;
+    ``refit_data`` goes on from the result with new bounds if it stops at one or
+    runs out of iterations, unless ``lsq`` sets that budget. ``hold``
     names the ones to leave alone by their address below the material, with
     ``*`` as wildcard: ``"Eg"``, ``"osc[*].gamma"``, ``"host.epsilon_inf"``.
 
@@ -373,6 +500,8 @@ def convert_kk(
         # says little about a small fraction.
         new = copy.deepcopy(start)
         moved: Dict[str, Tuple[float, float]] = {}
+        notes: List[str] = []
+        methods = set()
         known = _scalars(start)
         for h in hold:
             if not any(_held(a, [h]) for a in known):
@@ -387,18 +516,40 @@ def convert_kk(
             part = convert_kk(leaf, mode, wavelengths=wl, sigma=sigma, hold=held, lsq=lsq)
             _set(new, path, part.spec)
             moved.update({f"{prefix}.{a}": m for a, m in part.parameters.items()})
-        return KkConversion(mode, new, moved, _residuals(old, new, target))
+            notes += [f"{prefix}: {note}" for note in part.notes]
+            methods.add(part.method)
+        method = methods.pop() if len(methods) == 1 else "mixed" if methods else None
+        return KkConversion(mode, new, moved, _residuals(old, new, target),
+                            method=method, notes=notes)
 
     names = {d.material for d in target}
     if len(names) != 1:
         raise ValueError(f"data names several materials: {sorted(names)}")
     scalars = _scalars(start)
-    free = _free_parameters(names.pop(), scalars, hold, prior=mode == "refit_curve")
-    new, report = fit_dispersion(start, target, free, lsq)
+    name = names.pop()
+    free = _free_parameters(name, scalars, hold, prior=mode == "refit_curve")
+    if mode == "refit_data":
+        new, report = _refit_data(start, target, name, free, hold, lsq)
+    else:
+        new, report = fit_dispersion(start, target, free, lsq)
+    fit: Optional[FitReport] = report
+    freed = [p.addr.split("].", 1)[1] for p in free if p.addr is not None]
+    method = None
+    notes = []
+    if mode == "refit_curve":
+        better = _at_old_optimum(start, new, freed, wl, sigma)
+        method = "curve" if better is None else "optimum"
+        if better is None:
+            notes.append("the old fit was not at an optimum on these wavelengths, or held "
+                         "parameters that are free here; expect a larger error")
+        else:
+            new, fit = better, None
+    if fit is not None and fit.termination not in _CONVERGED:
+        notes.append(f"the refit did not converge ({fit.termination})")
     after = _scalars(new)
-    freed = {p.addr.split("].", 1)[1] for p in free if p.addr is not None}
-    moved = {a: (v, after[a][1]) for a, (_, v) in scalars.items() if a in freed}
-    return KkConversion(mode, new, moved, _residuals(old, new, target), report)
+    moved = {a: (scalars[a][1], after[a][1]) for a in freed}
+    notes += _bound_notes(fit, moved)
+    return KkConversion(mode, new, moved, _residuals(old, new, target), fit, method, notes)
 
 
 # ---------------------------------------------------------------------------
