@@ -241,6 +241,50 @@ To fit a film's dispersion together with its thickness, put the model's
 numbers (`material[M].*`) and the thickness in one `FitProblem`.
 `NkDataset`s and spectra can share that problem.
 
+### Converting Kramers-Kronig models fitted with 0.12.3 or earlier
+
+Up to 0.12.3, `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps` returned
+a slightly wrong n (issue #8). Parameters fitted with those versions
+absorbed the error. `convert_kk` converts one spec and
+`convert_kk_document` a saved program or materials file. You choose the
+mode, because the parameters do not show where they came from:
+
+| Mode | Parameters came from | What happens |
+|---|---|---|
+| `keep` | the literature, other software | unchanged; the report shows how far n moves |
+| `refit_data` | a navette fit, measured n, k at hand | refitted to the data; the best option |
+| `refit_curve` | a navette fit, measurement gone | refitted to the curve the old version returned |
+
+```python
+from navette.fit import convert_kk, convert_kk_document
+
+result = convert_kk(spec, "refit_curve", wavelengths=wl)
+print(result.summary())
+new_spec = result.spec
+
+doc, reports = convert_kk_document(json.loads(text), {
+    "TiO2": "refit_data",                 # uses the file's own fit.nk_data
+    "aSi": {"mode": "refit_curve", "wavelengths": wl, "hold": ["osc[*][2]"]},
+    "Ta2O5": "keep",
+}, window=(300, 1200))
+```
+
+- For `refit_curve`, pass the `wavelengths` of the original measurement,
+  and the `sigma` of n and k if they were weighted differently. On those
+  points the refit lands within 5e-5 to 2e-3 of the true constants in the
+  test cases. A `window` alone (an even grid) can be ten times worse.
+- The converted curve does not match the old one exactly, and should not:
+  the old fit missed the measurement where the transform was wrong.
+- Never use `refit_curve` on literature parameters. It would build the old
+  error into them.
+- Single parameters can move a lot, above all in `UBF`, while the curve
+  barely changes. `hold` keeps the ones you name.
+- Convert a file once. It does not record that it was converted.
+- Film thicknesses and other scalars fitted together with such a material
+  also absorbed part of the error. Rerun those fits.
+
+`legacy_kk_nk(spec, wavelengths)` returns what 0.12.3 did.
+
 ### Free-form optical constants
 
 For a material no formula describes, three models make the optical

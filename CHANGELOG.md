@@ -7,6 +7,15 @@ All notable changes to Navette are recorded here. Work items reference
 
 ## [Unreleased] - 0.13.0
 
+### Added
+
+- **`convert_kk` and `convert_kk_document` in `navette.fit`** carry
+  `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps` parameters fitted with
+  0.12.3 or earlier over to the corrected transform (below): `keep`,
+  `refit_data` or `refit_curve`, for single specs, nested ones and whole
+  program files. `legacy_kk_nk` returns what 0.12.3 did. See
+  `docs/fitting.md` section 5.
+
 ### Fixed
 
 - **ε₁ of the Kramers-Kronig models (issue #8). Results change.**
@@ -18,8 +27,8 @@ All notable changes to Navette are recorded here. Work items reference
   agrees with independent quadrature to about 1e-4 or better, at the same FFT
   length. The KK grid is E = h, 2h, … 80 eV with h = 80/8192 (`GRID_MIN` was
   0.01).
-- **Refit parameters that were fitted with 0.12.3 or earlier.** The fit bent
-  them to absorb the error. Parameters from the literature or from other
+- **Convert parameters that were fitted with 0.12.3 or earlier**
+  (`convert_kk`). The fit bent them to absorb the error. Parameters from the literature or from other
   software need no change.
 - The parity goldens of the three models moved with the NumPy reference, which
   had the same errors. New unit tests check the transform against the analytic
