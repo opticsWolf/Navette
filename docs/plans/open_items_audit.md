@@ -637,6 +637,9 @@ OI-007 are detailed above.
 - **Status:** `dropped (decision recorded)` — the trade is documented in the
   module headers and re-measured in the review. Not a defect; listed so 0.13.0
   does not reopen it by accident.
+- **Correction (issue #8):** the ~1 % was a defect after all, in the transform
+  rather than in the choice of an FFT: three errors in `kk_fft`, now fixed. The
+  decision to leave the closed form out stands, with less reason to want it.
 - **Kind:** accuracy · **Size:** M · **Deps (inference):** none.
 
 #### OI-024 — TRF is not the default (its iterates never touch a bound)

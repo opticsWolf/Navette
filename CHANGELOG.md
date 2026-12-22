@@ -5,6 +5,26 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [Unreleased] - 0.13.0
+
+### Fixed
+
+- **ε₁ of the Kramers-Kronig models (issue #8). Results change.**
+  `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`, alone or nested in an
+  EMA or `Roughness` spec, returned an n that was off by typically 3e-3 to
+  1.3e-2 near the absorption edge and slightly too low in the visible. ε₂ was
+  right. `kk_fft` read its result back one 9.8 meV sample low, had no sample at
+  E = 0 in the odd extension, and convolved with a periodic kernel. n now
+  agrees with independent quadrature to about 1e-4 or better, at the same FFT
+  length. The KK grid is E = h, 2h, … 80 eV with h = 80/8192 (`GRID_MIN` was
+  0.01).
+- **Refit parameters that were fitted with 0.12.3 or earlier.** The fit bent
+  them to absorb the error. Parameters from the literature or from other
+  software need no change.
+- The parity goldens of the three models moved with the NumPy reference, which
+  had the same errors. New unit tests check the transform against the analytic
+  Lorentz pair.
+
 ## [0.12.3] - the fit marshaling pass
 
 0.12.3 carries the plan in `docs/plans/release_0_12_3_plan.md`. `fit()` and

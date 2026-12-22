@@ -107,9 +107,9 @@ report("eps2 closed form (Jellison-Modine)", rel2.max() < 1e-6,
 eps1_engine = np.real(nk) ** 2 - np.imag(nk) ** 2
 eps1_mine = eps1_kk_vec(E, 3.0, [(25.0, 4.0, 1.2), (8.0, 9.0, 2.5)], 1.0)
 rel1 = np.abs(eps1_engine - eps1_mine) / np.maximum(np.abs(eps1_mine), 1e-300)
-report("eps1 via independent pair-sampled PV-KK", rel1.max() < 2e-2,
-       f"max rel={rel1.max():.2e} (residual = documented FFT-KK grid accuracy "
-       "near the E0=4eV resonance; my quadrature is refinement-stable)")
+report("eps1 via independent pair-sampled PV-KK", rel1.max() < 1e-3,
+       f"max rel={rel1.max():.2e} (residual = the O(h) error of my own "
+       "quadrature near the E0=4eV resonance; see kk_conv.py)")
 print("    eps1 engine:", np.round(eps1_engine, 5))
 print("    eps1 mine  :", np.round(eps1_mine, 5))
 

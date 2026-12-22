@@ -12,7 +12,7 @@
 //!
 //! n̂ = √(ε₁ + i·ε₂).  Oscillator layout is (N_osc, 3): columns (A, E0, C).
 //!
-//! Note: ε₁ here is the numerical FFT-KK transform of ε₂ on the 0.01–80 eV
+//! Note: ε₁ here is the numerical FFT-KK transform of ε₂ on the 0–80 eV
 //! grid, matching the library's other KK models. If the closed-form
 //! Jellison–Modine ε₁ (atan/ln terms) is ever required instead, it would be a
 //! separate analytic routine; the FFT-KK route is chosen for consistency.
