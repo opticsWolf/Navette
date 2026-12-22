@@ -10,6 +10,15 @@
 
 **Navette** is a high-performance, physically rigorous 1D optical engine designed for the simulation of light propagation in stratified media. Built on a modern **Scattering Matrix (S-matrix)** architecture, it offers a numerically stable and vectorized alternative to traditional Transfer Matrix Methods (TMM).
 
+> **Known issue in 0.12.3 and earlier.** `TaucLorentz`, `CodyLorentz`, `UBF`
+> and `BSplineEps` return a slightly wrong n, also when nested in an EMA or
+> `Roughness` spec: typically off by 3e-3 to 2e-2 near the absorption edge and
+> by about 1e-3 in the visible and near infrared. No other model is affected.
+> The fix is merged for 0.13.0 and will change results. Parameters from the
+> literature stay valid. Parameters **fitted** with 0.12.3 or earlier absorbed
+> the error and will need a refit, so keep the measured data. Details:
+> [issue #8](https://github.com/opticsWolf/Navette/issues/8).
+
 ### 1. Unconditional Numerical Stability
 
 Traditional TMM suffers from numerical divergence (exponentially growing evanescent waves) when dealing with thick layers or highly absorbing materials. Navette utilizes the **Redheffer Star Product** to propagate scattering matrices, ensuring that all matrix elements remain bounded and physically meaningful, regardless of layer thickness.
@@ -129,8 +138,8 @@ Navette goes beyond simple Fresnel equations to provide research-grade accuracy:
   Oscillator models derive ε₁ from ε₂ by Kramers-Kronig, validated in
   `validation/review/` against an analytic Lorentz oscillator and an
   independent pair-sampled principal-value quadrature — with the residual near
-  resonance attributed, by an h-refinement study, to the FFT-KK grid rather
-  than the quadrature. Optical gain is refused at every door: Im(n) < 0 is
+  resonance now traced to an error in the FFT-KK transform (issue #8, fixed
+  for 0.13.0). Optical gain is refused at every door: Im(n) < 0 is
   not representable on either path — the coherent one conjugates the
   propagation phase back to decay, so a gain layer returns the loss layer's
   answer with a *positive* absorptance — and the message says what to do if
