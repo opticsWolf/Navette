@@ -54,6 +54,8 @@ so it waits for 0.13:
 
 ### D3. A `curves=` option on `fit()` and `evaluate()`
 
+**Done for 0.13.0**, as described here.
+
 After every fit, `curves_json` (`rust/navette/src/fit/request.rs:624`) runs one
 more `simulate` to build the curves. A caller who only wants parameters pays
 for it anyway. A `curves="full" | "none"` keyword, defaulting to `"full"`,
@@ -88,14 +90,22 @@ parameters fitted with 0.12.3 or earlier over to the transform corrected in
    `golden/kk_0_12_3.json` beside it.
 3. The converter section in `docs/fitting.md` §5 and the pointer to it in
    `docs/materials-dispersion-usage.md`.
+4. The advice to convert in `warn_kk_unmarked` (`src/navette/config/program.py`)
+   and in the gate's message; point to 0.14 there. The `kk_transform` mark and the
+   warning itself stay (D7).
 
 Name the removal in the 0.15.0 changelog, and point to 0.14 as the last
 version that converts. The code carries a matching `TODO(0.15.0)`.
 
 ### D7. Warn when an old file holds a Kramers-Kronig model?
 
-Open question from issue #8. Loading a program saved by 0.12.3 or earlier with
+**Done for 0.13.0:** documents with such a material are saved with a top-level
+`kk_transform: 2`, and loading one without it warns. The schema version stays 4,
+so files without these models still load in 0.12.3; marked ones are refused there.
+The mark is meant to outlive the converter.
+
+The question was, from issue #8: Loading a program saved by 0.12.3 or earlier with
 a `TaucLorentz`, `CodyLorentz`, `UBF` or `BSplineEps` material gives no
 warning, although its parameters may need converting. The file records neither
 the navette version nor whether it was converted, so a precise warning needs a
-file-format change. Decide before 0.13.0 ships.
+file-format change.

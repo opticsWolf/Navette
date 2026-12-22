@@ -125,35 +125,42 @@ fn array_reply<'py>(py: Python<'py>, out: request::ArrayReply) -> PyArrayReply<'
     (meta.to_string(), curves)
 }
 
+/// `fit_program_json` with the arrays in a pool. `curves=False` skips the
+/// simulation of the curves and returns none.
 #[pyfunction]
-#[pyo3(signature = (program_json, arrays, callback=None))]
+#[pyo3(signature = (program_json, arrays, callback=None, curves=true))]
 fn fit_program_arrays<'py>(
     py: Python<'py>,
     program_json: &str,
     arrays: Vec<PyReadonlyArray1<'py, f64>>,
     callback: Option<Py<PyAny>>,
+    curves: bool,
 ) -> PyResult<PyArrayReply<'py>> {
     let program = program_json.to_string();
     let arrays = copy_arrays(arrays)?;
     let out = py
         .detach(move || {
             let watcher = watcher(callback);
-            request::fit_program_arrays(&program, arrays, watcher.as_ref())
+            request::fit_program_arrays(&program, arrays, watcher.as_ref(), curves)
         })
         .map_err(PyValueError::new_err)?;
     Ok(array_reply(py, out))
 }
 
+/// `evaluate_program_json` with the arrays in a pool; `curves` as in
+/// `fit_program_arrays`.
 #[pyfunction]
+#[pyo3(signature = (program_json, arrays, curves=true))]
 fn evaluate_program_arrays<'py>(
     py: Python<'py>,
     program_json: &str,
     arrays: Vec<PyReadonlyArray1<'py, f64>>,
+    curves: bool,
 ) -> PyResult<PyArrayReply<'py>> {
     let program = program_json.to_string();
     let arrays = copy_arrays(arrays)?;
     let out = py
-        .detach(move || request::evaluate_program_arrays(&program, arrays))
+        .detach(move || request::evaluate_program_arrays(&program, arrays, curves))
         .map_err(PyValueError::new_err)?;
     Ok(array_reply(py, out))
 }

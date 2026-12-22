@@ -37,14 +37,12 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+from navette.config.program import KK_MODELS, KK_TRANSFORM
 from navette.materials import MaterialSpec, evaluate
 
 from . import FitReport, NkDataset, Parameter, fit_dispersion
 
 __all__ = ["KK_MODELS", "KkConversion", "convert_kk", "convert_kk_document", "legacy_kk_nk"]
-
-#: The models whose ε₁ comes from the Kramers-Kronig transform.
-KK_MODELS: Tuple[str, ...] = ("TaucLorentz", "CodyLorentz", "UBF", "BSplineEps")
 
 MODES: Tuple[str, ...] = ("keep", "refit_data", "refit_curve")
 
@@ -621,10 +619,13 @@ def convert_kk_document(
     in the report's ``notes``.
 
     Returns the converted document and ``{material: KkConversion}``; the given
-    document is not modified. Convert a document once: the file does not
-    record that it was done.
+    document is not modified. The converted one is marked ``kk_transform: 2``,
+    so that loading it does not warn; a document that has the mark is refused.
     """
     doc = _plain(document)
+    if "kk_transform" in doc:
+        raise ValueError("the document is marked 'kk_transform': its parameters already belong to "
+                         "the corrected transform. Remove the key if that is wrong")
     sections = doc.get("sections", doc)
     materials = {m.get("code") or m["name"]: m for m in sections.get("materials", [])
                  if "model" in m and any(True for _ in _kk_leaves(m))}
@@ -685,4 +686,6 @@ def convert_kk_document(
                 p["lb"] = min(p["lb"], move[1])
             if p.get("ub") is not None:
                 p["ub"] = max(p["ub"], move[1])
+    if materials:
+        doc["kk_transform"] = KK_TRANSFORM
     return doc, reports

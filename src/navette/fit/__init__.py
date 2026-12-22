@@ -48,7 +48,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from navette.config.program import PROGRAM_SCHEMA_VERSION
+from navette.config.program import (
+    KK_TRANSFORM,
+    PROGRAM_SCHEMA_VERSION,
+    _open_document,
+    kk_materials,
+    warn_kk_unmarked,
+)
 
 try:
     import orjson as _orjson
@@ -434,6 +440,9 @@ class FitProblem:
     coherence_mode: int = 0
     lsq: Mapping[str, Any] = field(default_factory=dict)
     name: Optional[str] = None
+    # Loaded from a document that uses a Kramers-Kronig model without the
+    # `kk_transform` mark. Kept so that saving it again does not add the mark.
+    _kk_unmarked: bool = field(default=False, init=False, repr=False, compare=False)
 
     def fit_section(self, strategy: Optional[Strategy] = None) -> Dict[str, Any]:
         """The program's ``fit`` section; ``strategy`` replaces the problem's."""
@@ -468,7 +477,12 @@ class FitProblem:
         return section
 
     def to_document(self, strategy: Optional[Strategy] = None) -> Dict[str, Any]:
-        """The program document (schema v4) this problem is."""
+        """The program document (schema v4) this problem is.
+
+        With a ``TaucLorentz``, ``CodyLorentz``, ``UBF`` or ``BSplineEps``
+        material it is marked ``kk_transform``, which navette 0.12.3 and
+        earlier refuse: they would compute a different n.
+        """
         return self._to_document(self.fit_section(strategy))
 
     def _to_document(self, fit_section: Dict[str, Any]) -> Dict[str, Any]:
@@ -481,6 +495,8 @@ class FitProblem:
         }
         if self.name is not None:
             doc["name"] = self.name
+        if not self._kk_unmarked and kk_materials(self.model.get("materials")):
+            doc["kk_transform"] = KK_TRANSFORM
         return doc
 
     def to_json(self, strategy: Optional[Strategy] = None) -> str:
@@ -505,13 +521,25 @@ class FitProblem:
 
     @classmethod
     def from_document(cls, doc: Mapping[str, Any]) -> "FitProblem":
-        """The problem a program document's ``fit`` section describes."""
+        """The problem a program document's ``fit`` section describes.
+
+        Warns when a Kramers-Kronig material lacks the ``kk_transform`` mark
+        (see ``docs/fitting.md`` section 5).
+        """
+        unmarked = [] if "kk_transform" in doc else kk_materials(doc["sections"].get("materials"))
+        problem = cls._from_document(doc, bool(unmarked))
+        if unmarked:
+            warn_kk_unmarked(unmarked, "program document", stacklevel=2)
+        return problem
+
+    @classmethod
+    def _from_document(cls, doc: Mapping[str, Any], unmarked: bool) -> "FitProblem":
         sections = dict(doc["sections"])
         section = sections.pop("fit", None)
         if section is None:
             raise ValueError("program document has no 'fit' section")
         strategy = section.get("strategy")
-        return cls(
+        problem = cls(
             model=sections,
             data=_read_fit_datasets(section, "data", Dataset.from_json),
             parameters=[Parameter.from_json(p) for p in section.get("parameters", [])],
@@ -527,15 +555,20 @@ class FitProblem:
             lsq=dict(section.get("lsq") or {}),
             name=doc.get("name"),
         )
+        problem._kk_unmarked = unmarked
+        return problem
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "FitProblem":
-        """Read a program file (JSON or YAML) with a ``fit`` section."""
-        from navette.config.program import load_document
-        kind, name, payload = load_document(path)
+        """Read a program file (JSON or YAML) with a ``fit`` section; warns as
+        :meth:`from_document` does."""
+        kind, name, payload, unmarked = _open_document(path)
         if kind != "program":
             raise ValueError(f"{path}: a fit needs a program document, got kind {kind!r}")
-        return cls.from_document({"name": name, "sections": payload})
+        problem = cls._from_document({"name": name, "sections": payload}, bool(unmarked))
+        if unmarked:
+            warn_kk_unmarked(unmarked, str(path), stacklevel=2)
+        return problem
 
 
 # ---------------------------------------------------------------------------
@@ -600,7 +633,8 @@ class FitReport:
     ``chi2`` sums ``(weight * (sim - value) / sigma)^2``; ``covariance`` and
     ``correlation`` are over the free parameters in problem order, in their
     own units. ``stages`` lists what each stage did when a strategy ran.
-    ``curves`` hold every dataset at the solution.
+    ``curves`` hold every dataset at the solution; empty after
+    ``fit(..., curves="none")``.
     """
 
     parameters: List[FittedParameter]
@@ -751,8 +785,14 @@ def _array_report(reply, arrays: List[np.ndarray], section: Mapping[str, Any]) -
     return report
 
 
+def _with_curves(curves: str) -> bool:
+    if curves not in ("full", "none"):
+        raise ValueError(f"curves={curves!r}: use 'full' or 'none'")
+    return curves == "full"
+
+
 def fit(problem: FitProblem, strategy: Optional[Strategy] = None,
-        progress: Optional[ProgressFn] = None) -> FitReport:
+        progress: Optional[ProgressFn] = None, *, curves: str = "full") -> FitReport:
     """Fit ``problem``, by ``strategy`` (default: the problem's own; with
     none, every free parameter in one stage named ``fit``).
 
@@ -764,15 +804,25 @@ def fit(problem: FitProblem, strategy: Optional[Strategy] = None,
     called from several threads during a multi-start or global stage.
     Raising in it stops the
     fit; the error comes back as a ``ValueError`` naming it.
+
+    ``curves="none"`` leaves ``FitReport.curves`` empty and saves the
+    simulation that fills it; everything else in the report is the same.
     """
+    with_curves = _with_curves(curves)
     program, arrays, section = _program_arrays(problem, strategy)
-    return _array_report(_native().fit_program_arrays(program, arrays, progress), arrays, section)
+    reply = _native().fit_program_arrays(program, arrays, progress, with_curves)
+    return _array_report(reply, arrays, section)
 
 
-def evaluate(problem: FitProblem) -> FitReport:
-    """The report and curves at the start values, nothing moved."""
+def evaluate(problem: FitProblem, *, curves: str = "full") -> FitReport:
+    """The report and curves at the start values, nothing moved.
+
+    ``curves`` as in :func:`fit`.
+    """
+    with_curves = _with_curves(curves)
     program, arrays, section = _program_arrays(problem)
-    return _array_report(_native().evaluate_program_arrays(program, arrays), arrays, section)
+    reply = _native().evaluate_program_arrays(program, arrays, with_curves)
+    return _array_report(reply, arrays, section)
 
 
 # ---------------------------------------------------------------------------
@@ -991,6 +1041,8 @@ def plot_fit(report: FitReport, axes=None):
 
     Needs matplotlib; returns the figure.
     """
+    if not report.curves:
+        raise ValueError("the report has no curves to plot (was it made with curves='none'?)")
     import matplotlib.pyplot as plt
     n = len(report.curves)
     if axes is None:

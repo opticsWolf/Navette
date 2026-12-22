@@ -48,6 +48,17 @@ pub const PROGRAM_SCHEMA_VERSION: u32 = 4;
 /// nothing about it is ambiguous to a v2 reader — it loads unchanged.
 pub const MIN_READABLE_PROGRAM_SCHEMA_VERSION: u32 = 1;
 
+/// The Kramers-Kronig transform this build evaluates, as documents record it
+/// in the optional top-level `kk_transform`.
+///
+/// 1, never written, is the transform up to 0.12.3, whose eps1 was slightly
+/// wrong (issue #8). Parameters fitted with it do not fit under 2, and nothing
+/// else in a document tells which one they belong to. Python marks the
+/// documents whose materials use the transform and warns about those without
+/// the mark. A build up to 0.12.3 refuses a marked document as having an
+/// unknown key, which is right: it would draw another curve.
+pub const KK_TRANSFORM: u32 = 2;
+
 /// Section names a `kind == "program"` document may carry.
 ///
 /// The list exists because the lookups below are `sections.get(..)`: an
@@ -438,6 +449,14 @@ fn gate_envelope(raw: &Value) -> Result<(String, Option<String>, Value), String>
             ));
         }
     }
+    if let Some(v) = top.get("kk_transform")
+        && v.as_u64() != Some(KK_TRANSFORM as u64)
+    {
+        return Err(format!(
+            "kk_transform {v} unsupported (this code evaluates {KK_TRANSFORM}); \
+             leave the key out if the parameters come from navette 0.12.3 or earlier."
+        ));
+    }
     let payload_keys: &[&str] = match kind {
         "materials" => &["materials"],
         "groups" => &["groups"],
@@ -451,6 +470,7 @@ fn gate_envelope(raw: &Value) -> Result<(String, Option<String>, Value), String>
             *k != "schema_version"
                 && *k != "kind"
                 && *k != "name"
+                && *k != "kk_transform"
                 && !payload_keys.contains(&k.as_str())
         })
         .collect();
@@ -481,7 +501,7 @@ fn gate_envelope(raw: &Value) -> Result<(String, Option<String>, Value), String>
     }
     let mut payload = serde_json::Map::new();
     for (k, v) in top {
-        if k != "schema_version" && k != "kind" && k != "name" {
+        if !["schema_version", "kind", "name", "kk_transform"].contains(&k.as_str()) {
             payload.insert(k.clone(), v.clone());
         }
     }
@@ -1044,6 +1064,27 @@ mod tests {
                 sign * 0.01,
                 "v{version}"
             );
+        }
+    }
+
+    #[test]
+    fn the_kk_mark_is_an_envelope_key() {
+        let doc = |mark: Value| {
+            serde_json::json!({
+                "schema_version": PROGRAM_SCHEMA_VERSION, "kind": "structure",
+                "kk_transform": mark, "label": "s", "layers": [], "groups": [],
+            })
+        };
+        let (_, _, payload) = gate_document(&doc(Value::from(KK_TRANSFORM))).unwrap();
+        assert!(payload.get("kk_transform").is_none());
+        for bad in [
+            Value::from(1),
+            Value::from(3),
+            Value::from("2"),
+            Value::Null,
+        ] {
+            let e = gate_document(&doc(bad)).unwrap_err();
+            assert!(e.contains("kk_transform"), "{e}");
         }
     }
 

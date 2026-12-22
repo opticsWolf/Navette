@@ -899,7 +899,8 @@ fn curves(
 pub fn fit_program(text: &str, watch: Option<&Watcher<'_>>) -> Result<Value, String> {
     let req = request_from_json(text)?;
     let (strategy, report) = fit_request(&req, watch)?;
-    program_reply(&req, strategy, &report, None)
+    let drawn = curves_json(&req.problem, &report.model)?;
+    program_reply(strategy, &report, drawn)
 }
 
 fn fit_request(
@@ -946,23 +947,40 @@ fn fit_request(
 }
 
 fn program_reply(
-    req: &FitRequest,
     strategy: Option<Value>,
     report: &FitReport,
-    pool: Option<&mut Vec<CurveArrays>>,
+    curves: Value,
 ) -> Result<Value, String> {
     Ok(json!({
         "strategy": strategy,
         "report": report_json(report),
-        "curves": curves(&req.problem, &report.model, pool)?,
+        "curves": curves,
     }))
+}
+
+/// The array doors' reply. Without `with_curves` the list is empty and the
+/// simulation that would fill it does not run.
+fn array_reply(
+    req: &FitRequest,
+    strategy: Option<Value>,
+    report: &FitReport,
+    with_curves: bool,
+) -> Result<ArrayReply, String> {
+    let mut pool = Vec::new();
+    let drawn = if with_curves {
+        curves(&req.problem, &report.model, Some(&mut pool))?
+    } else {
+        Value::Array(Vec::new())
+    };
+    Ok((program_reply(strategy, report, drawn)?, pool))
 }
 
 /// The report and curves at the start values, nothing moved.
 pub fn evaluate_program(text: &str) -> Result<Value, String> {
     let req = request_from_json(text)?;
     let report = evaluate(&req.problem)?;
-    program_reply(&req, None, &report, None)
+    let drawn = curves_json(&req.problem, &report.model)?;
+    program_reply(None, &report, drawn)
 }
 
 #[doc(hidden)]
@@ -974,21 +992,22 @@ pub fn fit_program_arrays(
     text: &str,
     arrays: Vec<Vec<f64>>,
     watch: Option<&Watcher<'_>>,
+    with_curves: bool,
 ) -> Result<ArrayReply, String> {
     let req = request_from_arrays(text, arrays)?;
     let (strategy, report) = fit_request(&req, watch)?;
-    let mut pool = Vec::new();
-    let reply = program_reply(&req, strategy, &report, Some(&mut pool))?;
-    Ok((reply, pool))
+    array_reply(&req, strategy, &report, with_curves)
 }
 
 #[doc(hidden)]
-pub fn evaluate_program_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<ArrayReply, String> {
+pub fn evaluate_program_arrays(
+    text: &str,
+    arrays: Vec<Vec<f64>>,
+    with_curves: bool,
+) -> Result<ArrayReply, String> {
     let req = request_from_arrays(text, arrays)?;
     let report = evaluate(&req.problem)?;
-    let mut pool = Vec::new();
-    let reply = program_reply(&req, None, &report, Some(&mut pool))?;
-    Ok((reply, pool))
+    array_reply(&req, None, &report, with_curves)
 }
 
 #[cfg(test)]
@@ -1039,7 +1058,8 @@ mod tests {
         let from_value = request_from_value(serde_json::from_str(&text).unwrap()).unwrap();
         let run = |req: FitRequest| {
             let report = evaluate(&req.problem).unwrap();
-            program_reply(&req, None, &report, None).unwrap()
+            let drawn = curves_json(&req.problem, &report.model).unwrap();
+            program_reply(None, &report, drawn).unwrap()
         };
         assert_eq!(run(from_json), run(from_value));
     }

@@ -19,6 +19,7 @@ rewritten consistently, so two programs coexist in one session.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
@@ -67,6 +68,18 @@ A v1 program carries no environments, so nothing about it is ambiguous to a
 v2 reader: it loads unchanged.
 """
 
+KK_TRANSFORM = 2
+"""The Kramers-Kronig transform documents are marked with (mirrors ``config.rs``).
+
+Up to 0.12.3 the transform behind :data:`KK_MODELS` was slightly wrong (issue
+#8), and parameters fitted with it absorbed the error. A document whose
+materials use one of them records ``kk_transform: 2`` at the top level once
+its parameters belong to the corrected transform; without it, loading warns.
+"""
+
+KK_MODELS: Tuple[str, ...] = ("TaucLorentz", "CodyLorentz", "UBF", "BSplineEps")
+"""The models whose ε₁ comes from the Kramers-Kronig transform."""
+
 Kind = Literal["materials", "groups", "structure", "architect", "program"]
 KINDS: Tuple[str, ...] = ("materials", "groups", "structure", "architect", "program")
 
@@ -74,6 +87,38 @@ KINDS: Tuple[str, ...] = ("materials", "groups", "structure", "architect", "prog
 def _gate(raw: Mapping[str, Any]) -> Mapping[str, Any]:
     """Legacy shim: gating lives natively (see ``load_document``)."""
     return raw
+
+
+def _uses_kk(value: Any) -> bool:
+    if isinstance(value, Mapping):
+        return value.get("model") in KK_MODELS or any(_uses_kk(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        # Constituents are mappings; a list of numbers is a table.
+        return any(_uses_kk(v) for v in value if isinstance(v, (Mapping, list, tuple)))
+    return False
+
+
+def kk_materials(materials: Any) -> List[str]:
+    """Names of the ``materials`` section's entries that use one of
+    :data:`KK_MODELS`, alone or as a constituent."""
+    if not isinstance(materials, (list, tuple)):
+        return []
+    return [str(m.get("code") or m.get("name")) for m in materials
+            if isinstance(m, Mapping) and _uses_kk(m)]
+
+
+def warn_kk_unmarked(names: List[str], where: str, stacklevel: int = 2) -> None:
+    """Warn that ``names`` may hold parameters of the old transform."""
+    # TODO(0.15.0): the converter goes; point to navette 0.14 instead (item D6
+    # in docs/plans/release_0_13_plan.md).
+    warnings.warn(
+        f"{where}: {', '.join(names)}: Kramers-Kronig models without the "
+        f"'kk_transform' mark. navette 0.13 corrected their transform, so parameters "
+        f"fitted with 0.12.3 or earlier now give a different n. Convert the document "
+        f"with navette.fit.convert_kk_document (mode 'keep' if they come from the "
+        f"literature or other software), or add \"kk_transform\": {KK_TRANSFORM} at its "
+        f"top level if they are right as they are.",
+        UserWarning, stacklevel=stacklevel + 1)
 
 
 def load_document(
@@ -85,7 +130,21 @@ def load_document(
     for ``kind == "program"`` the ``sections`` mapping, otherwise the
     document minus envelope keys. Legacy flat files map to
     ``("materials" | "structure", None, raw)``.
+
+    Warns when materials use a Kramers-Kronig model and the document does not
+    say that their parameters belong to the corrected transform
+    (:data:`KK_TRANSFORM`).
     """
+    kind, name, payload, unmarked = _open_document(path, fmt)
+    if unmarked:
+        warn_kk_unmarked(unmarked, str(path))
+    return kind, name, payload
+
+
+def _open_document(
+    path: Union[str, Path], fmt: Optional[str] = None
+) -> Tuple[str, Optional[str], Any, List[str]]:
+    """:func:`load_document` without the warning, and the materials it is about."""
     # Thin over the native gate: parse the file to a document, gate +
     # classify in Rust (version, kind, unknown keys, legacy-flat).
     import json as _json
@@ -96,11 +155,12 @@ def load_document(
     text = path.read_text(encoding="utf-8") if fmt == "json" else _json.dumps(load_yaml(path))
     kind, name, payload_text = _gate_doc(text)
     payload = _json.loads(payload_text)
+    unmarked: List[str] = []
+    if kind in ("materials", "program") and "kk_transform" not in _json.loads(text):
+        unmarked = kk_materials(payload if kind == "materials" else payload.get("materials"))
     if kind in ("materials", "groups"):
-        return kind, name, list(payload)
-    if kind == "program":
-        return kind, name, dict(payload)
-    return kind, name, dict(payload)
+        return kind, name, list(payload), unmarked
+    return kind, name, dict(payload), unmarked
 
 
 def _px(value: str, prefix: Optional[str]) -> str:
@@ -256,7 +316,9 @@ def load_program(
     structures/architect) fills ABSENT sections only. A standalone
     section document loads just that part (same code path).
     """
-    kind, name, payload = load_document(path, fmt)
+    kind, name, payload, unmarked = _open_document(path, fmt)
+    if unmarked:
+        warn_kk_unmarked(unmarked, str(path))
     context = context or {}
     if not context:
         # Whole-document native path: assemble in Rust, adopt here.

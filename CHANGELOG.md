@@ -17,6 +17,14 @@ All notable changes to Navette are recorded here. Work items reference
   refit to the measurement. `legacy_kk_nk` returns what 0.12.3 did. See
   `docs/fitting.md` section 5. The converter is temporary and planned for
   removal in 0.15.0.
+- **`curves="full" | "none"` on `fit()` and `evaluate()`.** `"none"` leaves
+  `FitReport.curves` empty and skips the simulation that fills it. The default
+  is `"full"`, and the rest of the report is the same bit for bit.
+- **A warning for old files with Kramers-Kronig models.** Documents that use
+  `TaucLorentz`, `CodyLorentz`, `UBF` or `BSplineEps` are now saved with
+  `kk_transform: 2`, and loading one without it warns that its parameters may
+  need converting. navette 0.12.3 and earlier refuse the marked files, because
+  they would compute a different n. Files without these models do not change.
 
 ### Fixed
 
