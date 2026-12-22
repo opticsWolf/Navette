@@ -21,7 +21,12 @@ modes. The parameters alone do not say which one is right:
     its optimum, the parameters it would have given with the corrected
     transform, otherwise a refit to the curve the old version returned
     (:func:`legacy_kk_nk`).
+
+This module is temporary: it is planned for removal in 0.15.0.
 """
+
+# TODO(0.15.0): remove the converter. The list of what goes with it is item D6
+# in docs/plans/release_0_13_plan.md.
 
 from __future__ import annotations
 

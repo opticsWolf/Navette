@@ -1011,6 +1011,7 @@ def plot_fit(report: FitReport, axes=None):
 
 
 # Last: the converter is built on the names above.
+# TODO(0.15.0): remove it (D6 in docs/plans/release_0_13_plan.md).
 from .kk_convert import (  # noqa: E402
     KkConversion,
     convert_kk,

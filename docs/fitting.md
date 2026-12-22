@@ -297,6 +297,9 @@ doc, reports = convert_kk_document(json.loads(text), {
 
 `legacy_kk_nk(spec, wavelengths)` returns what 0.12.3 did.
 
+The converter is temporary and planned for removal in 0.15.0. Convert old
+files before then.
+
 ### Free-form optical constants
 
 For a material no formula describes, three models make the optical
