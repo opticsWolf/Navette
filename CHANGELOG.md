@@ -35,6 +35,18 @@ stops echoing what Python sent, so a curve comes back as its simulated
 values and the indices of the points it retained. Fit and evaluation
 results are bit-exact: no pin moved and no public signature changed.
 
+### Known issues
+
+- **ε₁ of the Kramers-Kronig models is slightly wrong
+  ([issue #8](https://github.com/opticsWolf/Navette/issues/8)), in this and
+  every earlier release that has them.** `TaucLorentz`, `CodyLorentz`, `UBF`
+  and `BSplineEps`, alone or nested in an EMA or `Roughness` spec, return an n
+  that is typically off by 3e-3 to 2e-2 near the absorption edge and by about
+  1e-3 in the visible and near infrared. No other model is affected. The fix
+  is merged for 0.13.0 and will change results. Parameters from the literature
+  stay valid. Parameters fitted with 0.12.3 or earlier absorbed the error and
+  will need a refit, so keep the measured data.
+
 ### Performance
 
 - **A private NumPy array door.** `fit()` and `evaluate()` call
