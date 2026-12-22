@@ -23,6 +23,10 @@ For each door and size the script records:
 * unmarshaled_s and native_json_share_s: the native call time minus the time
   of the same work without bulk JSON marshaling, where that can be measured.
 
+Since 0.13 the public `tournament`, `benchmark` and `draw_truth` use array
+doors. Their `total` times those; the other phases still time the JSON doors,
+which makes them the reference to compare `total` with.
+
 The unmarshaled baseline is the private array door
 `_fit.fit_program_arrays(program, arrays)`, which carries structure as small
 JSON metadata and numeric arrays as NumPy pools. It is measured only where

@@ -409,7 +409,10 @@ The engine has these entry points:
   same module, which take the document with each numeric array replaced by
   a `{"$pool": i}` marker plus the pool of arrays, and return the report
   with one `(simulated, kept)` pair per curve. They are private to the
-  bindings, and `navette.fit.fit()` and `evaluate()` are what call them.
+  bindings, and `navette.fit.fit()` and `evaluate()` are what call them;
+- `tournament_arrays`, `benchmark_arrays` and `truth_arrays` in
+  `navette::fit::doors`, which take the same markers and pool. They are what
+  `tournament()`, `benchmark()` and `draw_truth()` call.
 
 `fit_watched` and `run_strategy_watched` take a `Watcher`, a progress
 callback that can stop the fit.

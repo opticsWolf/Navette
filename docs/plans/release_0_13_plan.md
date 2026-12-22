@@ -69,6 +69,10 @@ would let them skip it. It is new public surface, so it is out of 0.12.3. The
 
 ### D4. The array pool for the other JSON doors
 
+**Done for 0.13.0** for `tournament`, `benchmark` and `draw_truth`. The rest
+stay on JSON: at 2 001 wavelengths each takes less than 4 ms in total
+(`validation/benches/fit/bench_other_doors.py`).
+
 0.12.3 moves only `fit_program` / `evaluate_program` to the array door. The
 other doors still carry arrays as decimal JSON: `generate_json`,
 `tournament_json`, `benchmark_json`, `truth_json`, `to_solver_json`,
@@ -76,6 +80,8 @@ other doors still carry arrays as decimal JSON: `generate_json`,
 bench first, and move only the ones where marshaling shows up.
 
 ### D5. `orjson` as a declared dependency
+
+**Done for 0.13.0:** an extra, `navette[fast]`, not a dependency.
 
 0.12.3 uses `orjson` in `FitProblem.to_json` only when it is installed. Decide
 whether to declare it, as a dependency or an extra, based on the 0.12.3 bench

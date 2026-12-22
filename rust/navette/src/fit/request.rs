@@ -328,7 +328,7 @@ fn fill_section_wavelengths(fit: &mut serde_json::Map<String, Value>) -> Result<
     Ok(())
 }
 
-fn request_from_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<FitRequest, String> {
+pub(crate) fn request_from_arrays(text: &str, arrays: Vec<Vec<f64>>) -> Result<FitRequest, String> {
     let mut raw = parse_request(text)?;
     let mut pool: Vec<_> = arrays.into_iter().map(Some).collect();
     resolve_arrays(&mut raw, &mut pool, Slot::Root)?;

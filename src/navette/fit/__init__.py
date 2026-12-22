@@ -927,7 +927,8 @@ def tournament(problem: FitProblem, strategies: Sequence[StrategyLike],
     chi2, then evaluations, then name; failed strategies last."""
     n = _native()
     cap = n.DEFAULT_ORDERING_CAP if cap is None else cap
-    out = json.loads(n.tournament_json_text(problem.to_json(), _strategies_json(strategies), cap))
+    program, arrays, _ = _program_arrays(problem)
+    out = json.loads(n.tournament_arrays(program, arrays, _strategies_json(strategies), cap))
     entries = []
     for e in out["entries"]:
         r = e["report"]
@@ -981,8 +982,9 @@ def benchmark(problem: FitProblem, strategies: Sequence[StrategyLike], seeds: Se
     per seed."""
     n = _native()
     cap = n.DEFAULT_ORDERING_CAP if cap is None else cap
-    out = json.loads(n.benchmark_json_text(problem.to_json(), _strategies_json(strategies),
-                                           [int(s) for s in seeds], cap))
+    program, arrays, _ = _program_arrays(problem)
+    out = json.loads(n.benchmark_arrays(program, arrays, _strategies_json(strategies),
+                                        [int(s) for s in seeds], cap))
     entries = [BenchmarkEntry(
         e["name"], e["rank"], _nan(e["mean_recovery"]), _nan(e["worst_recovery"]),
         _nan(e["mean_chi2_reduced"]), _nan(e["mean_evals"]), e["successes"],
@@ -1003,9 +1005,19 @@ def draw_truth(problem: FitProblem, seed: int) -> Truth:
     """Draw every free parameter from its group's error law, then simulate
     every dataset on that truth with noise at its sigma. Deterministic per
     seed; ``data`` replaces the problem's to fit it."""
-    out = json.loads(_native().truth_json_text(problem.to_json(), int(seed)))
-    return Truth(out["seed"], {a: v for a, v in out["values"]},
-                 [Dataset.from_json(d) for d in out["data"]])
+    program, arrays, section = _program_arrays(problem)
+    text, pool = _native().truth_arrays(program, arrays, int(seed))
+    out = json.loads(text)
+    data = []
+    for item, sent, values in zip(out["data"], section.get("data", ()), pool, strict=True):
+        sigma = sent["sigma"]
+        if isinstance(sigma, dict):
+            sigma = arrays[sigma["$pool"]]
+            sigma = float(sigma[0]) if sigma.size == 1 else sigma
+        data.append(Dataset.from_json({
+            **item, "wavelengths": arrays[sent["wavelengths"]["$pool"]],
+            "values": values, "sigma": sigma}))
+    return Truth(out["seed"], {a: v for a, v in out["values"]}, data)
 
 
 # ---------------------------------------------------------------------------

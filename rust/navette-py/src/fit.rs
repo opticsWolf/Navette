@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use navette::fit::doors::{
-    benchmark_json, conventions_json, fit_dispersion_json, from_solver_json, generate_json,
+    self, benchmark_json, conventions_json, fit_dispersion_json, from_solver_json, generate_json,
     table_to_model_json, to_solver_json, tournament_json, truth_json,
 };
 use navette::fit::request::{self, evaluate_program, fit_program};
@@ -206,6 +206,58 @@ fn truth_json_text(py: Python<'_>, program_json: &str, seed: u64) -> PyResult<St
     text(py.detach(move || truth_json(&p, seed)))
 }
 
+/// `tournament_json_text` with the program's arrays in a pool.
+#[pyfunction]
+#[pyo3(signature = (program_json, arrays, strategies_json, cap=DEFAULT_ORDERING_CAP))]
+fn tournament_arrays(
+    py: Python<'_>,
+    program_json: &str,
+    arrays: Vec<PyReadonlyArray1<'_, f64>>,
+    strategies_json: &str,
+    cap: usize,
+) -> PyResult<String> {
+    let (p, s) = (program_json.to_string(), strategies_json.to_string());
+    let arrays = copy_arrays(arrays)?;
+    text(py.detach(move || doors::tournament_arrays(&p, arrays, &s, cap)))
+}
+
+/// `benchmark_json_text` with the program's arrays in a pool.
+#[pyfunction]
+#[pyo3(signature = (program_json, arrays, strategies_json, seeds, cap=DEFAULT_ORDERING_CAP))]
+fn benchmark_arrays(
+    py: Python<'_>,
+    program_json: &str,
+    arrays: Vec<PyReadonlyArray1<'_, f64>>,
+    strategies_json: &str,
+    seeds: Vec<u64>,
+    cap: usize,
+) -> PyResult<String> {
+    let (p, s) = (program_json.to_string(), strategies_json.to_string());
+    let arrays = copy_arrays(arrays)?;
+    text(py.detach(move || doors::benchmark_arrays(&p, arrays, &s, &seeds, cap)))
+}
+
+/// `truth_json_text` with arrays in pools: the reply's data items carry no
+/// arrays, and the values come back beside it, one array per item.
+#[pyfunction]
+fn truth_arrays<'py>(
+    py: Python<'py>,
+    program_json: &str,
+    arrays: Vec<PyReadonlyArray1<'py, f64>>,
+    seed: u64,
+) -> PyResult<(String, Vec<Bound<'py, PyArray1<f64>>>)> {
+    let p = program_json.to_string();
+    let arrays = copy_arrays(arrays)?;
+    let (meta, pool) = py
+        .detach(move || doors::truth_arrays(&p, arrays, seed))
+        .map_err(PyValueError::new_err)?;
+    let values = pool
+        .into_iter()
+        .map(|v| PyArray1::from_vec(py, v))
+        .collect();
+    Ok((meta.to_string(), values))
+}
+
 /// An instrument record to solver-convention data items.
 #[pyfunction]
 fn to_solver_json_text(raw_json: &str, convention: &str) -> PyResult<String> {
@@ -270,6 +322,9 @@ pub fn _fit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tournament_json_text, m)?)?;
     m.add_function(wrap_pyfunction!(benchmark_json_text, m)?)?;
     m.add_function(wrap_pyfunction!(truth_json_text, m)?)?;
+    m.add_function(wrap_pyfunction!(tournament_arrays, m)?)?;
+    m.add_function(wrap_pyfunction!(benchmark_arrays, m)?)?;
+    m.add_function(wrap_pyfunction!(truth_arrays, m)?)?;
     m.add_function(wrap_pyfunction!(to_solver_json_text, m)?)?;
     m.add_function(wrap_pyfunction!(from_solver_json_text, m)?)?;
     m.add_function(wrap_pyfunction!(conventions_json_text, m)?)?;

@@ -19,8 +19,8 @@ use super::data::SpectrumData;
 use super::explore::{StrategyGen, benchmark, draw_truth, generate, tournament};
 use super::model::FitModel;
 use super::request::{
-    DataSpec, NkSpec, ParamSpec, Sigma, curves_json, lm_config, nk, num, parameters, report_json,
-    request_from_json, strategy_report_json,
+    DataSpec, FitRequest, NkSpec, ParamSpec, Sigma, curves_json, lm_config, nk, num, parameters,
+    report_json, request_from_arrays, request_from_json, strategy_report_json,
 };
 use super::strategy::{StageLsq, Strategy};
 use super::{FitProblem, dispersion};
@@ -59,7 +59,22 @@ pub fn generate_json(text: &str, cap: usize) -> Result<Value, String> {
 /// Every strategy on the program's problem, ranked by χ²:
 /// `{"entries": [...], "notes": [...]}`.
 pub fn tournament_json(program: &str, strategies: &str, cap: usize) -> Result<Value, String> {
-    let req = request_from_json(program)?;
+    tournament_reply(&request_from_json(program)?, strategies, cap)
+}
+
+/// [`tournament_json`] with the program's arrays in a pool, as
+/// [`super::request::fit_program_arrays`] takes them.
+#[doc(hidden)]
+pub fn tournament_arrays(
+    program: &str,
+    arrays: Vec<Vec<f64>>,
+    strategies: &str,
+    cap: usize,
+) -> Result<Value, String> {
+    tournament_reply(&request_from_arrays(program, arrays)?, strategies, cap)
+}
+
+fn tournament_reply(req: &FitRequest, strategies: &str, cap: usize) -> Result<Value, String> {
     let (list, notes) = strategies_from_json(strategies, cap)?;
     let entries: Vec<Value> = tournament(&req.problem, &list, &req.sets)
         .iter()
@@ -88,7 +103,32 @@ pub fn benchmark_json(
     seeds: &[u64],
     cap: usize,
 ) -> Result<Value, String> {
-    let req = request_from_json(program)?;
+    benchmark_reply(&request_from_json(program)?, strategies, seeds, cap)
+}
+
+/// [`benchmark_json`] with the program's arrays in a pool.
+#[doc(hidden)]
+pub fn benchmark_arrays(
+    program: &str,
+    arrays: Vec<Vec<f64>>,
+    strategies: &str,
+    seeds: &[u64],
+    cap: usize,
+) -> Result<Value, String> {
+    benchmark_reply(
+        &request_from_arrays(program, arrays)?,
+        strategies,
+        seeds,
+        cap,
+    )
+}
+
+fn benchmark_reply(
+    req: &FitRequest,
+    strategies: &str,
+    seeds: &[u64],
+    cap: usize,
+) -> Result<Value, String> {
     let (list, notes) = strategies_from_json(strategies, cap)?;
     let b = benchmark(&req.problem, &list, &req.sets, seeds)?;
     let entries: Vec<Value> = b
@@ -154,6 +194,42 @@ pub fn truth_json(program: &str, seed: u64) -> Result<Value, String> {
         "values": t.values,
         "data": t.problem.data.iter().map(data_spec).collect::<Vec<_>>(),
     }))
+}
+
+/// [`truth_json`] with arrays in pools. Each `data` item comes back without
+/// `wavelengths`, `values` and `sigma`: the pool holds the values, in the
+/// order of the request's `data`, and the caller has the other two.
+#[doc(hidden)]
+pub fn truth_arrays(
+    program: &str,
+    arrays: Vec<Vec<f64>>,
+    seed: u64,
+) -> Result<(Value, Vec<Vec<f64>>), String> {
+    let req = request_from_arrays(program, arrays)?;
+    let mut t = draw_truth(&req.problem, seed)?;
+    let mut pool = Vec::with_capacity(t.problem.data.len());
+    let mut data = Vec::with_capacity(t.problem.data.len());
+    for d in &mut t.problem.data {
+        d.wavelengths.clear();
+        let mut values = std::mem::take(&mut d.values);
+        // The JSON door sends a non-finite value as null, read as NaN.
+        for v in values.iter_mut().filter(|v| !v.is_finite()) {
+            *v = f64::NAN;
+        }
+        pool.push(values);
+        d.sigma.clear();
+        let mut item = serde_json::to_value(data_spec(d)).map_err(|e| e.to_string())?;
+        if let Some(o) = item.as_object_mut() {
+            for key in ["wavelengths", "values", "sigma"] {
+                o.remove(key);
+            }
+        }
+        data.push(item);
+    }
+    Ok((
+        json!({"seed": t.seed, "values": t.values, "data": data}),
+        pool,
+    ))
 }
 
 /// A preset name, or a convention as a JSON object.

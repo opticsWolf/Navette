@@ -29,6 +29,19 @@ All notable changes to Navette are recorded here. Work items reference
   `kk_transform: 2`, and loading one without it warns that its parameters may
   need converting. navette 0.12.3 and earlier refuse the marked files, because
   they would compute a different n. Files without these models do not change.
+- **A `fast` extra**, `pip install navette[fast]`, which installs `orjson`.
+  It speeds up writing the fit request and changes no result. `all` includes
+  it; navette still runs without it.
+
+### Performance
+
+- **`tournament`, `benchmark` and `draw_truth` send their arrays as NumPy
+  arrays**, as `fit()` and `evaluate()` do since 0.12.3, and `draw_truth` gets
+  its result back the same way. With 16 bands x 2 001 wavelengths and `orjson`
+  installed, `draw_truth` went from 36 to 11 ms, `tournament` from 30 to 24 ms
+  and `benchmark` from 37 to 30 ms (`fit/bench_other_doors.py`). Results are
+  the same bit for bit. The other calls that use JSON stay as they are: each
+  takes less than 4 ms in total.
 
 ### Fixed
 
