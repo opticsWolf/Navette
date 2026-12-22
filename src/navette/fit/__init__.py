@@ -30,6 +30,8 @@ Strategies, generated strategies (:func:`orderings`, :func:`groupings`,
 compare ways of fitting one problem. :func:`to_solver` reads instrument
 data in a named convention (:func:`conventions`). :func:`fit_dispersion`
 and :func:`table_to_model` fit a material model to optical constants.
+:func:`convert_kk` and :func:`convert_kk_document` carry Kramers-Kronig
+models fitted with navette <= 0.12.3 over to the corrected transform.
 
 Addresses name the scalars: ``layer[structure:row].thickness`` (rows count
 films from 0), ``group[G].n_factor``, ``material[TiO2].A``. Selectors pick
@@ -84,6 +86,10 @@ __all__ = [
     "fit_dispersion",
     "table_to_model",
     "plot_fit",
+    "KkConversion",
+    "convert_kk",
+    "convert_kk_document",
+    "legacy_kk_nk",
 ]
 
 ArrayLike = Union[Sequence[float], np.ndarray]
@@ -1002,3 +1008,13 @@ def plot_fit(report: FitReport, axes=None):
         ax.legend(fontsize=8)
     fig.tight_layout()
     return fig
+
+
+# Last: the converter is built on the names above.
+# TODO(0.15.0): remove it (D6 in docs/plans/release_0_13_plan.md).
+from .kk_convert import (  # noqa: E402
+    KkConversion,
+    convert_kk,
+    convert_kk_document,
+    legacy_kk_nk,
+)

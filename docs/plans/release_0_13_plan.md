@@ -74,3 +74,28 @@ bench first, and move only the ones where marshaling shows up.
 0.12.3 uses `orjson` in `FitProblem.to_json` only when it is installed. Decide
 whether to declare it, as a dependency or an extra, based on the 0.12.3 bench
 numbers with and without it.
+
+### D6. Remove the Kramers-Kronig converter (planned for 0.15.0)
+
+`convert_kk`, `convert_kk_document` and `legacy_kk_nk` only exist to carry
+parameters fitted with 0.12.3 or earlier over to the transform corrected in
+0.13.0 (issue #8, PR #9 and #10). They are not meant to stay. When preparing
+0.15.0, remove:
+
+1. `src/navette/fit/kk_convert.py`, and its import, `__all__` entries and
+   docstring lines in `src/navette/fit/__init__.py`.
+2. `validation/regression/fit/test_kk_convert.py`, `gen_kk_legacy.py` and
+   `golden/kk_0_12_3.json` beside it.
+3. The converter section in `docs/fitting.md` §5 and the pointer to it in
+   `docs/materials-dispersion-usage.md`.
+
+Name the removal in the 0.15.0 changelog, and point to 0.14 as the last
+version that converts. The code carries a matching `TODO(0.15.0)`.
+
+### D7. Warn when an old file holds a Kramers-Kronig model?
+
+Open question from issue #8. Loading a program saved by 0.12.3 or earlier with
+a `TaucLorentz`, `CodyLorentz`, `UBF` or `BSplineEps` material gives no
+warning, although its parameters may need converting. The file records neither
+the navette version nor whether it was converted, so a precise warning needs a
+file-format change. Decide before 0.13.0 ships.

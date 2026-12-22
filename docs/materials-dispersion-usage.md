@@ -93,7 +93,8 @@ takes dicts because its six fields have names. Energies are eV.
 `CodyLorentz`, `TaucLorentz`, `UBF` and `BSplineEps` returned a slightly wrong
 n up to 0.12.3 (typically 3e-3 to 1.3e-2 near the absorption edge, issue #8).
 Parameters taken from the literature need no change. Parameters **fitted** with
-0.12.3 or earlier absorbed the error: refit them to the original data.
+0.12.3 or earlier absorbed the error; `navette.fit.convert_kk` converts them
+([fitting.md](fitting.md), section 5).
 
 ## Transparent dispersion: Cauchy and Sellmeier
 
