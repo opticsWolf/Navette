@@ -63,6 +63,8 @@ By default (`"jacobian": "analytic"`) the fit builds its own Jacobian:
 
 `"fd"` differences every column over every residual: it is the cross-check, and the escape hatch if a result is ever in doubt. The two agree to about 1e-6 relative. Exact columns are also free of the rounding noise central differences pick up when a parameter's step is tiny (a summand starting at 0, say).
 
+When one of a parameter's two difference probes is refused — a `bandwidth` below 0, an angle above 90°, UBF `Eg` below 0 or `gamma` outside 0 to 3.9, for example — the slope comes from the allowed side. A fit can therefore start at the limit itself (`bandwidth` 0, 90°, `Eg` 0, or `gamma` 0 or 3.9) and standard errors exist there. Both `jacobian` modes do this, except the optional `basin_trf` backend with `jacobian="fd"`, which uses its own differences. The start value itself must still be one the model accepts.
+
 ### Addresses and selectors
 
 An address names one scalar:
@@ -114,7 +116,8 @@ draws the curves (it needs matplotlib).
 `evaluate(problem)` returns the same report at the start values without
 moving anything. It is the model's prediction for your data.
 
-Both take `curves="none"` when you only want the numbers: `report.curves`
+Both take `curves="full"` (the default) or `curves="none"`; any other
+value is refused. With `"none"` you only get the numbers: `report.curves`
 is then empty and the simulation that fills it does not run. Everything
 else in the report is the same.
 
@@ -244,6 +247,11 @@ solve per evaluation.
 To fit a film's dispersion together with its thickness, put the model's
 numbers (`material[M].*`) and the thickness in one `FitProblem`.
 `NkDataset`s and spectra can share that problem.
+
+`UBF` refuses `Eg` below 0 and `gamma` outside 0 to 3.9 (ε₁ diverges at
+4); its default fit bounds are `gamma` in [0, 3.9] and `Eg` >= 0. Do not
+start `gamma` close to 3.9: n changes so steeply there that a fit can end
+in a poor solution.
 
 ### Converting Kramers-Kronig models fitted with 0.12.3 or earlier
 

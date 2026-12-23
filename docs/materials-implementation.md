@@ -47,14 +47,15 @@ Implemented kernels (pure Rust, free functions, rayon-parallel above 4096 pts):
 Cauchy, Cauchy+Urbach, Sellmeier (2/3-term), Sellmeier+Urbach, Lorentz,
 Drude, Drude–Lorentz, the EMA mixers (Lichtenecker, Looyenga, general power
 law, Maxwell-Garnett, Mori–Tanaka, Wiener bounds, roughness, Bruggeman) with
-their composition layer, the **Cody–Lorentz**, **UBF Cody–Lorentz** and
-**Tauc–Lorentz** FFT Kramers–Kronig paths (`kk.rs`, `cody_lorentz.rs`,
-`ubf.rs`, `tauc_lorentz.rs`), and **Forouhi–Bloomer** (2019 interband + 2021
-metal). Every dispersion model from the original library is on the Rust core,
-plus Tauc–Lorentz added on top.
+their composition layer, the **Cody–Lorentz** and **Tauc–Lorentz** FFT
+Kramers–Kronig paths (`kk.rs`, `cody_lorentz.rs`, `tauc_lorentz.rs`), the
+exact-quadrature ε₁ of **UBF Cody–Lorentz** (`ubf.rs`), and **Forouhi–Bloomer**
+(2019 interband + 2021 metal). Every dispersion model from the original library
+is on the Rust core, plus Tauc–Lorentz added on top.
 
 Parity: `tools/gen_golden.py` writes float64 references from the documented
-kernel formulas (with fastmath off, plain NumPy *is* the reference).
+kernel formulas (with fastmath off, plain NumPy *is* the reference for the
+FFT-based models; UBF uses the independent quadrature cited below).
 `cargo test -p navette-materials` loads them and checks abs+rel tolerance.
 
 ```
@@ -66,8 +67,9 @@ cody_single  cody_multi  fb_single  fb_multi  fb_edge  fb_metal
 ubf_single  ubf_multi  tauc_single  tauc_multi
 ```
 
-The Cody–Lorentz, UBF and Tauc–Lorentz cases exercise the FFT Kramers–Kronig
-path. A relaxed `rtol` was budgeted for FFT-library differences, but matching
+The Cody–Lorentz and Tauc–Lorentz cases exercise the FFT Kramers–Kronig path;
+the UBF cases come from an independent quadrature. A relaxed `rtol` was
+budgeted for FFT-library differences, but matching
 NumPy's `irfft` exactly (scale by 1/M, discard the DC/Nyquist imaginary parts)
 makes the `realfft` result agree with the NumPy reference to ≈1e-13 — well
 inside the committed 1e-9 tolerance, so the relaxed budget is headroom.

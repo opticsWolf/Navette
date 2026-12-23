@@ -18,7 +18,7 @@ Where two sources disagree, §9 shows both. Anything marked *(inference)* is
 my reasoning over the evidence, not a recorded result.
 
 **Raw data.** Every cited JSONL/CSV/JSON result is copied into
-[`history-data/`](history-data/README.md) (104 data files, 3.88 MB) under a name
+[`history-data/`](history-data/README.md) (108 data files, 4.68 MB) under a name
 that says where it came from, with sizes and origins in that folder's
 README. Files above 50 KB are never pasted here; they are summarised with a
 derived table and linked. The medians in this document were recomputed from
@@ -35,6 +35,7 @@ those records, not copied from the reports, so a reader can re-derive them
 | [`2026-12-pass2.md`](2026-12-pass2.md) | Pass 2: five bit-exact commits, profiling, first B1/B2 |
 | [`2026-12-pass3.md`](2026-12-pass3.md) | Pass 3: 17-case matrix, five commits, B1/B2 on the matrix |
 | [`2026-12-review-0.12.1-accuracy.md`](2026-12-review-0.12.1-accuracy.md) | 0.12.1 accuracy review: four AVX2 defects, ablations, mpmath matrix, `lm_check.py` |
+| [`2026-12-rebench-0.12.1.md`](2026-12-rebench-0.12.1.md) | The released 0.12.1 build measured again against 0.12.0 and `07ca063` with raw data; confirms the published gains, finds the `wl_61` 16-thread regression, and records its small-grid `simulate` fix for 0.13.0 |
 
 That table is only the 0.12 campaign's own reports. The design, review and
 planning documents that carry the *earlier* eras' measurements — the smatrix

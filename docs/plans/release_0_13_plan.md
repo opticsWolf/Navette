@@ -1,7 +1,23 @@
 # Release 0.13 plan
 
-Planning for 0.13.0 has not started. This file collects the items deferred into
-it so they are not lost; scope and order are decided when planning begins.
+D1 to D5 and D7 are done and part of 0.13.0. D6, the removal of the
+Kramers-Kronig converter, is planned for 0.15.0. This file keeps the items
+deferred into 0.13.0 and the work that went into it outside the plan.
+
+## Work added to 0.13.0 outside the plan
+
+- Corrected Kramers-Kronig transform (issue #8, PR #9): `TaucLorentz`,
+  `CodyLorentz` and `BSplineEps` keep the FFT with the read-back, E = 0
+  extension and band-limited kernel fixes; `UBF` uses its own quadrature below.
+- Converter for old Kramers-Kronig parameters (issue #8, PR #10):
+  `convert_kk` and `convert_kk_document`, planned for removal in 0.15.0 (D6).
+- Small-grid `simulate` fix (PR #11): the calling thread computes while the
+  thread pool wakes up, between 2 048 and 32 768 point-layers; see
+  `docs/perf/2026-12-rebench-0.12.1.md`.
+- Exact UBF transform (PR #12): ε₁ by a converged quadrature at the wanted
+  energies instead of the FFT; `Eg >= 0` and `gamma` in 0 to 3.9.
+- One-sided slopes at refused values (PR #13): when one probe is refused, the
+  slope comes from the allowed side.
 
 ## Deferred into 0.13.0 planning
 

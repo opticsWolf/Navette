@@ -6,6 +6,14 @@ from a document that marks it open, deferred, TODO, "not done", "later",
 a plan step with no evidence it landed — and every status was checked against
 the code, the tests and the git history, not against the document's own text.
 
+> **Status note, 2026-12-23 (0.13.0).** The audit is a 2026-12-13 snapshot and
+> is not rewritten. Items it lists as open that 0.13.0 closes: OI-001 (0.12.1
+> re-measurement), OI-041 (`ext_small` and `wl_61` after the 2048 cut-off,
+> including the small-grid `simulate` fix) and OI-042 (B1's 16-thread
+> regressions, not seen in the released build). Evidence is in `CHANGELOG.md`
+> `[0.13.0]`, `docs/perf/2026-12-rebench-0.12.1.md` and
+> `docs/plans/release_0_13_plan.md` D1.
+
 **Rules used.** A document sentence is not evidence. "Done" means a commit, a
 file:line, a test name or a CHANGELOG entry that shows the behaviour exists
 today; "open" means a search of the tree (and of every local branch) found no

@@ -10,13 +10,15 @@
 
 **Navette** is a high-performance, physically rigorous 1D optical engine designed for the simulation of light propagation in stratified media. Built on a modern **Scattering Matrix (S-matrix)** architecture, it offers a numerically stable and vectorized alternative to traditional Transfer Matrix Methods (TMM).
 
-> **Known issue in 0.12.3 and earlier.** `TaucLorentz`, `CodyLorentz`, `UBF`
-> and `BSplineEps` return a slightly wrong n, also when nested in an EMA or
-> `Roughness` spec: typically off by 3e-3 to 2e-2 near the absorption edge and
-> by about 1e-3 in the visible and near infrared. No other model is affected.
-> The fix is merged for 0.13.0 and will change results. Parameters from the
-> literature stay valid. Parameters **fitted** with 0.12.3 or earlier absorbed
-> the error and will need a refit, so keep the measured data. Details:
+> **Upgrading to 0.13.0.** The n of `TaucLorentz`, `CodyLorentz`, `UBF`
+> and `BSplineEps` is corrected (issue #8) and therefore differs from
+> 0.12.3, also when nested in an EMA or `Roughness` spec. Parameters from
+> the literature stay valid. Parameters **fitted** with 0.12.3 or earlier
+> absorbed the error and must be converted (`convert_kk`,
+> `convert_kk_document`; see [docs/fitting.md](docs/fitting.md) section 5)
+> or refitted. The converter is temporary and planned for removal in
+> 0.15.0. Files with these models saved by 0.13.0 cannot be read by 0.12.3 or
+> earlier. Details:
 > [issue #8](https://github.com/opticsWolf/Navette/issues/8).
 
 ### 1. Unconditional Numerical Stability
@@ -53,7 +55,7 @@ against the numba reference implementation this engine replaced.
 | One needle insertion, AR coating, 61 lambda, 4 -> 26 films | scan **2.2-2.6 ms**; LM re-optimize **19-66 ms** -- the scan is ~4 % of an insertion | `bench_needle_insertion` |
 | Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **42-77 % faster** than before the 0.12 speed-up passes (1 / 16 / 32 threads: -77 / -58 / -42 %); 0.12.1's AVX2 kernel moves results by ~1e-14 | `bench_conditions.py` |
 | Analytic / finite-difference thickness refinement, same design | **41-76 % faster** (analytic -52 / -47 / -41 %, finite differences -76 / -69 / -60 %) | `bench_conditions.py` |
-| `fit()` / `evaluate()`, 16 bands x 2 001 wavelengths | **3.9x / 5.6x faster** end to end with `orjson` installed (fit 67.27 → 17.36 ms, evaluate 60.64 → 10.88 ms); reply text **1 127 528 → 3 419 bytes**; the writer 5.17x faster with `orjson`, 1.29x without | `fit/bench_request_cost.py` |
+| `fit()` / `evaluate()`, 16 bands x 2 001 wavelengths | **3.9x / 5.6x faster** end to end, 0.12.3 against 0.12.2 (fit 67.27 → 17.36 ms, evaluate 60.64 → 10.88 ms); reply text **1 127 528 → 3 419 bytes**; the writer 5.17x faster with `orjson`, 1.29x without | `fit/bench_request_cost.py` |
 | Structure grid assert | **0.9 us** | `bench_grid_assert` |
 
 Two caveats kept deliberately visible: small grids (under ~2 000 points) are
@@ -139,7 +141,7 @@ Navette goes beyond simple Fresnel equations to provide research-grade accuracy:
   `validation/review/` against an analytic Lorentz oscillator and an
   independent pair-sampled principal-value quadrature — with the residual near
   resonance now traced to an error in the FFT-KK transform (issue #8, fixed
-  for 0.13.0). Optical gain is refused at every door: Im(n) < 0 is
+  in 0.13.0). Optical gain is refused at every door: Im(n) < 0 is
   not representable on either path — the coherent one conjugates the
   propagation phase back to decay, so a gain layer returns the loss layer's
   answer with a *positive* absorptance — and the message says what to do if
@@ -296,6 +298,11 @@ Navette/
 
 ### Install & build
 
+For a released install, `pip install navette` installs the package and
+`pip install navette[fast]` adds `orjson`, which speeds up
+`FitProblem.to_json()` and changes no result. `fit()` and `evaluate()` do not
+need it.
+
 Use `navette.data.cie_names()` to list the bundled CIE tables and
 `navette.data.load_cie_table(key)` to read one as NumPy arrays. The Rust API
 is `navette::color::cie`. Rust consumers can set `default-features = false`
@@ -364,7 +371,8 @@ contract, and the reference half of the two-door regression test. The text
 they take is written by `FitProblem.to_json()`, which uses `orjson` when it
 is importable and falls back to `json` when `orjson` refuses the document or
 would spell a non-finite value as `null` (which an unset option must not
-silently accept); `orjson` is an optional accelerator, not a dependency, and is installed with `pip install navette[fast]`.
+silently accept); `orjson` is optional, not a dependency, and is installed
+with `pip install navette[fast]`. `fit()` and `evaluate()` do not use it.
 `save()` stays on the standard library writer, so saved files are
 byte-stable.
 
@@ -432,7 +440,7 @@ builds wheels (Linux/Windows/macOS) and publishes to PyPI (trusted
 publisher) + crates.io (token), leaf crates first.
 
 ```powershell
-maturin build --release   # -> target/wheels/navette-0.12.3-*.whl (single wheel, all engines)
+maturin build --release   # -> target/wheels/navette-0.13.0-*.whl (single wheel, all engines)
 ```
 
 There is a seventh site the gate does not see: the wheel filename in the
@@ -489,7 +497,7 @@ that checkout. The crate on crates.io has the same defaults; a Rust user
 switches a backend on in `Cargo.toml`:
 
 ```toml
-navette = { version = "0.12", features = ["opt-basin"] }
+navette = { version = "0.13", features = ["opt-basin"] }
 ```
 
 Manual fallback: `cargo publish -p navette`;

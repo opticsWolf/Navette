@@ -19,7 +19,7 @@ same. `D:\navette_perf_forensics\*REPORT.md` files are **not** copied here
 because `docs/perf/2026-12-*.md` in the repository are byte-for-byte copies
 of them (verified with `diff`); see the index in `../HISTORY.md` §11.
 
-Totals: **104 data files** (plus this README), **3.88 MB** (3 882 444 bytes). Nothing was skipped for the
+Totals: **108 data files** (plus this README), **4.68 MB** (4 677 414 bytes). Nothing was skipped for the
 25 MB cap. Binaries, built extension snapshots, `target/` trees and the
 `item5/tree` checkout (about 1.9 GB) were not copied — they are build output,
 not measurements; their origins are named in `../HISTORY.md` §11.

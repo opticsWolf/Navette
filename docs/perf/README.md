@@ -17,7 +17,7 @@ on the development machine; those are not in the repository.
 | [2026-12-pass3.md](2026-12-pass3.md) | Pass 3 (`e32579d`): the 17-case realistic matrix, parallel column-major QR, LM optics cache, alternating-layer reuse, and B1/B2 measured on the matrix. |
 | [2026-12-review-0.12.1-accuracy.md](2026-12-review-0.12.1-accuracy.md) | 0.12.1 pre-release accuracy review of B1/B2 against a 60-digit mpmath reference (Brewster, grazing, TIR, SPR, thick absorbers, filters); the four guards B2 had dropped, and why `lm_check.py` failed. |
 | [2026-12-fit-marshaling.md](2026-12-fit-marshaling.md) | Fit request and reply costs across three dataset shapes. |
-| [2026-12-rebench-0.12.1.md](2026-12-rebench-0.12.1.md) | The released 0.12.1 build measured against 0.12.0 and `07ca063`, with raw data; confirms the published gains and finds one regression (`wl_61` at 16 threads). |
+| [2026-12-rebench-0.12.1.md](2026-12-rebench-0.12.1.md) | The released 0.12.1 build measured against 0.12.0 and `07ca063`, with raw data; confirms the published gains, finds one regression (`wl_61` at 16 threads), and records the small-grid `simulate` fix in 0.13.0. |
 
 ## Result of 0.12 (pass 3 report, realistic baseline)
 

@@ -5,7 +5,25 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
-## [Unreleased] - 0.13.0
+## [0.13.0] - corrected Kramers-Kronig models
+
+**Results change** for `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`:
+their n was slightly wrong in every earlier release (issue #8). No other model
+is affected.
+
+**Before you upgrade:**
+
+- Parameters **fitted** with 0.12.3 or earlier absorbed the error. Convert them
+  with `convert_kk` or `convert_kk_document` (`docs/fitting.md` section 5), or
+  refit. Parameters from the literature or from other software need no change.
+- Files with these models that 0.13.0 saves cannot be read by 0.12.3 or
+  earlier.
+- `UBF` now refuses `gamma` outside 0 to 3.9 and a negative `Eg`.
+
+The release also carries the items of `docs/plans/release_0_13_plan.md`: fits
+without curves, a shared wavelength grid in saved fits, faster exploration
+calls, and `simulate` on small grids. Fits no longer get stuck on values the
+engine refuses to go beyond.
 
 ### Added
 
@@ -30,17 +48,18 @@ All notable changes to Navette are recorded here. Work items reference
   need converting. navette 0.12.3 and earlier refuse the marked files, because
   they would compute a different n. Files without these models do not change.
 - **A `fast` extra**, `pip install navette[fast]`, which installs `orjson`.
-  It speeds up writing the fit request and changes no result. `all` includes
-  it; navette still runs without it.
+  It makes `FitProblem.to_json()` about four times faster and changes no
+  result. `fit()`, `evaluate()` and the calls below do not use it. `all`
+  includes it; navette still runs without it.
 
 ### Performance
 
 - **`tournament`, `benchmark` and `draw_truth` send their arrays as NumPy
   arrays**, as `fit()` and `evaluate()` do since 0.12.3, and `draw_truth` gets
-  its result back the same way. With 16 bands x 2 001 wavelengths and `orjson`
-  installed, `draw_truth` went from 36 to 11 ms, `tournament` from 30 to 24 ms
-  and `benchmark` from 37 to 30 ms (`fit/bench_other_doors.py`). Results are
-  the same bit for bit. The other calls that use JSON stay as they are: each
+  its result back the same way. With 16 bands x 2 001 wavelengths, `draw_truth`
+  went from 36 to 11 ms, `tournament` from 30 to 24 ms and `benchmark` from 37
+  to 30 ms (`fit/bench_other_doors.py`, with `orjson` installed, which only the
+  old version used). Results are the same bit for bit. The other calls that use JSON stay as they are: each
   takes less than 4 ms in total.
 - **The 0.12.1 speed-ups were measured again**, this time with the raw data
   kept. The `[0.12.1]` table and the README rows carry the new values; most
@@ -63,18 +82,19 @@ All notable changes to Navette are recorded here. Work items reference
   degrees, the parameter froze there and the fit still reported that it had
   converged. The slope now comes from the allowed side alone. Standard errors
   are also available at such a value; before, the whole covariance was missing.
-  Both `jacobian` modes have the fix. Fits in which nothing is refused keep
-  their results bit for bit.
+  Both `jacobian` modes have the fix, except basin's TRF backend with
+  `jacobian="fd"`, which computes its own differences. Fits in which nothing is
+  refused keep their results bit for bit.
 - **ε₁ of the Kramers-Kronig models (issue #8). Results change.**
   `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`, alone or nested in an
   EMA or `Roughness` spec, returned an n that was off by typically 3e-3 to
   1.3e-2 near the absorption edge and slightly too low in the visible. ε₂ was
   right. `kk_fft` read its result back one 9.8 meV sample low, had no sample at
-  E = 0 in the odd extension, and convolved with a periodic kernel. n now
-  agrees with independent quadrature to about 1e-4 or better, at the same FFT
-  length. The KK grid is E = h, 2h, … 80 eV with h = 80/8192 (`GRID_MIN` was
-  0.01).
-- **ε₁ of `UBF` is exact. Results change.** The model's ε₂ falls only as
+  E = 0 in the odd extension, and convolved with a periodic kernel. n of
+  `TaucLorentz`, `CodyLorentz` and `BSplineEps` now agrees with independent
+  quadrature to about 1e-4 or better, at the same FFT length. The KK grid is
+  E = h, 2h, … 80 eV with h = 80/8192 (`GRID_MIN` was 0.01).
+- **`UBF` no longer uses the FFT; its ε₁ is exact.** The model's ε₂ falls only as
   E^(γ−4), so the grid's end at 80 eV cost far more than the 6e-4 documented
   for other models: up to 3e-2 in ε₁ (6e-3 in n) for fitted films with γ
   around 2, nearly constant over the visible and infrared. A converged
@@ -83,10 +103,6 @@ All notable changes to Navette are recorded here. Work items reference
   lines and Urbach tails narrower than the old 9.8 meV step, and has no upper
   energy limit. It is also faster: 15 µs instead of 0.3 ms for one oscillator
   at 50 wavelengths, 0.36 instead of 0.42 ms for five at 500.
-  `TaucLorentz`, `CodyLorentz` and `BSplineEps` are unchanged.
-- **Convert parameters that were fitted with 0.12.3 or earlier**
-  (`convert_kk`). The fit bent them to absorb the error. Parameters from the literature or from other
-  software need no change.
 - The parity goldens of the three models moved with the NumPy reference, which
   had the same errors. Those of `UBF` now come from an independent quadrature.
   New unit tests check the transform against the analytic Lorentz pair.
@@ -118,9 +134,9 @@ results are bit-exact: no pin moved and no public signature changed.
   and `BSplineEps`, alone or nested in an EMA or `Roughness` spec, return an n
   that is typically off by 3e-3 to 2e-2 near the absorption edge and by about
   1e-3 in the visible and near infrared. No other model is affected. The fix
-  is merged for 0.13.0 and will change results. Parameters from the literature
-  stay valid. Parameters fitted with 0.12.3 or earlier absorbed the error and
-  will need a refit, so keep the measured data.
+  is in 0.13.0 and changes results. Parameters from the literature stay valid.
+  Parameters fitted with 0.12.3 or earlier absorbed the error; 0.13.0 can
+  convert them.
 
 ### Performance
 
