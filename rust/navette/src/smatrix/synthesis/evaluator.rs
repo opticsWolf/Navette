@@ -31,6 +31,8 @@ use crate::smatrix::needle_operator::{
     build_stack_fields_range_dual, cascade_step, partition_blocks, spacer_tau, star_real,
     thickness_slopes_ddz_view, thickness_slopes4_ddz, thickness_slopes4_ddz_view,
 };
+#[cfg(target_arch = "x86_64")]
+use crate::smatrix::solver::collect_small_grid;
 use crate::smatrix::solver::{collect_solve_points, solve_grid_min_len};
 use crate::smatrix::synthesis::config::ThinLayerPolicy;
 use crate::smatrix::synthesis::context::DesignContext;
@@ -435,6 +437,9 @@ impl SmatrixContext {
                     // many point-layers it runs serially. Each chunk is
                     // computed the same way on either branch.
                     const AVX2_SERIAL_WORK: usize = 2048;
+                    // Up to here waking the pool costs as much as the sweep, so
+                    // the calling thread computes chunks meanwhile.
+                    const AVX2_SMALL_WORK: usize = 32768;
                     let solve_chunk = |ci: usize| {
                         let a = ci / n_chunks_w;
                         let wc = ci % n_chunks_w;
@@ -461,6 +466,8 @@ impl SmatrixContext {
                     };
                     let chunk_results: Vec<[[f64; 4]; 4]> = if na * nw * nl < AVX2_SERIAL_WORK {
                         (0..total_chunks).map(solve_chunk).collect()
+                    } else if na * nw * nl < AVX2_SMALL_WORK {
+                        collect_small_grid(total_chunks, nl * 4, solve_chunk)
                     } else {
                         collect_solve_points(total_chunks, nl * 4, solve_chunk)
                     };

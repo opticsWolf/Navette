@@ -48,7 +48,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from navette.config.program import PROGRAM_SCHEMA_VERSION
+from navette.config.program import (
+    KK_TRANSFORM,
+    PROGRAM_SCHEMA_VERSION,
+    _open_document,
+    kk_materials,
+    warn_kk_unmarked,
+)
 
 try:
     import orjson as _orjson
@@ -408,6 +414,29 @@ def _read_fit_datasets(section: Mapping[str, Any], kind: str, constructor):
     return datasets
 
 
+def _hoist_shared_grid(section: Dict[str, Any], datasets: Sequence[Any]) -> None:
+    def same_grid(a: ArrayLike, b: ArrayLike) -> bool:
+        a = np.ascontiguousarray(a, dtype=np.float64).ravel()
+        b = np.ascontiguousarray(b, dtype=np.float64).ravel()
+        return a.shape == b.shape and np.array_equal(a.view(np.uint64), b.view(np.uint64))
+
+    if not datasets or not all(same_grid(d.wavelengths, datasets[0].wavelengths)
+                               for d in datasets[1:]):
+        return
+    entries = section.get("data", []) + section.get("nk_data", [])
+    grid = entries[0]["wavelengths"]
+    rebuilt: Dict[str, Any] = {}
+    for key, value in section.items():
+        if key in ("data", "nk_data"):
+            if "wavelengths" not in rebuilt:
+                rebuilt["wavelengths"] = grid
+            value = [{k: v for k, v in entry.items() if k != "wavelengths"}
+                     for entry in value]
+        rebuilt[key] = value
+    section.clear()
+    section.update(rebuilt)
+
+
 @dataclass
 class FitProblem:
     """What to fit: a model, its samples, the data, the scalars that move.
@@ -434,13 +463,16 @@ class FitProblem:
     coherence_mode: int = 0
     lsq: Mapping[str, Any] = field(default_factory=dict)
     name: Optional[str] = None
+    # Loaded from a document that uses a Kramers-Kronig model without the
+    # `kk_transform` mark. Kept so that saving it again does not add the mark.
+    _kk_unmarked: bool = field(default=False, init=False, repr=False, compare=False)
 
     def fit_section(self, strategy: Optional[Strategy] = None) -> Dict[str, Any]:
         """The program's ``fit`` section; ``strategy`` replaces the problem's."""
         return self._fit_section(strategy)
 
-    def _fit_section(self, strategy: Optional[Strategy], encode: Optional[_ArrayEncoder] = None
-                     ) -> Dict[str, Any]:
+    def _fit_section(self, strategy: Optional[Strategy], encode: Optional[_ArrayEncoder] = None,
+                     *, shared_grid: bool = False) -> Dict[str, Any]:
         strategy = strategy if strategy is not None else self.strategy
         section: Dict[str, Any] = {
             "parameters": [p.to_json() for p in self.parameters],
@@ -455,6 +487,8 @@ class FitProblem:
         if self.nk_data:
             section["nk_data"] = [d.to_json() if encode is None else d._to_document(encode)
                                   for d in self.nk_data]
+        if shared_grid:
+            _hoist_shared_grid(section, [*self.data, *self.nk_data])
         if self.ties:
             section["ties"] = [t.to_json() for t in self.ties]
         if self.smoothness:
@@ -467,9 +501,22 @@ class FitProblem:
             section["strategy"] = strategy.to_json()
         return section
 
-    def to_document(self, strategy: Optional[Strategy] = None) -> Dict[str, Any]:
-        """The program document (schema v4) this problem is."""
-        return self._to_document(self.fit_section(strategy))
+    def to_document(self, strategy: Optional[Strategy] = None, *,
+                    shared_grid: bool = False) -> Dict[str, Any]:
+        """The program document (schema v4) this problem is.
+
+        With ``shared_grid=True``, when every ``data`` and ``nk_data`` entry
+        has the same wavelength grid (same length, bit-identical float64
+        values), the grid is written once as ``sections.fit.wavelengths`` and
+        left out of the entries. Differing grids, or no datasets, write the
+        ordinary per-entry form. Files with the section grid need navette
+        0.12.3 or later to load.
+
+        With a ``TaucLorentz``, ``CodyLorentz``, ``UBF`` or ``BSplineEps``
+        material it is marked ``kk_transform``, which navette 0.12.3 and
+        earlier refuse: they would compute a different n.
+        """
+        return self._to_document(self._fit_section(strategy, shared_grid=shared_grid))
 
     def _to_document(self, fit_section: Dict[str, Any]) -> Dict[str, Any]:
         if "fit" in self.model:
@@ -481,6 +528,8 @@ class FitProblem:
         }
         if self.name is not None:
             doc["name"] = self.name
+        if not self._kk_unmarked and kk_materials(self.model.get("materials")):
+            doc["kk_transform"] = KK_TRANSFORM
         return doc
 
     def to_json(self, strategy: Optional[Strategy] = None) -> str:
@@ -499,19 +548,38 @@ class FitProblem:
                     return encoded.decode("utf-8")
         return json.dumps(document)
 
-    def save(self, path: Union[str, Path]) -> None:
-        """Write the problem as a JSON program file."""
-        Path(path).write_text(json.dumps(self.to_document(), indent=1), encoding="utf-8")
+    def save(self, path: Union[str, Path], *, shared_grid: bool = False) -> None:
+        """Write the problem as a JSON program file.
+
+        ``shared_grid=True`` writes one ``sections.fit.wavelengths`` when every
+        dataset shares the grid, as :meth:`to_document` describes; such files
+        need navette 0.12.3 or later to load. The default keeps each entry's
+        wavelengths.
+        """
+        document = self.to_document(shared_grid=shared_grid)
+        Path(path).write_text(json.dumps(document, indent=1), encoding="utf-8")
 
     @classmethod
     def from_document(cls, doc: Mapping[str, Any]) -> "FitProblem":
-        """The problem a program document's ``fit`` section describes."""
+        """The problem a program document's ``fit`` section describes.
+
+        Warns when a Kramers-Kronig material lacks the ``kk_transform`` mark
+        (see ``docs/fitting.md`` section 5).
+        """
+        unmarked = [] if "kk_transform" in doc else kk_materials(doc["sections"].get("materials"))
+        problem = cls._from_document(doc, bool(unmarked))
+        if unmarked:
+            warn_kk_unmarked(unmarked, "program document", stacklevel=2)
+        return problem
+
+    @classmethod
+    def _from_document(cls, doc: Mapping[str, Any], unmarked: bool) -> "FitProblem":
         sections = dict(doc["sections"])
         section = sections.pop("fit", None)
         if section is None:
             raise ValueError("program document has no 'fit' section")
         strategy = section.get("strategy")
-        return cls(
+        problem = cls(
             model=sections,
             data=_read_fit_datasets(section, "data", Dataset.from_json),
             parameters=[Parameter.from_json(p) for p in section.get("parameters", [])],
@@ -527,15 +595,20 @@ class FitProblem:
             lsq=dict(section.get("lsq") or {}),
             name=doc.get("name"),
         )
+        problem._kk_unmarked = unmarked
+        return problem
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "FitProblem":
-        """Read a program file (JSON or YAML) with a ``fit`` section."""
-        from navette.config.program import load_document
-        kind, name, payload = load_document(path)
+        """Read a program file (JSON or YAML) with a ``fit`` section; warns as
+        :meth:`from_document` does."""
+        kind, name, payload, unmarked = _open_document(path)
         if kind != "program":
             raise ValueError(f"{path}: a fit needs a program document, got kind {kind!r}")
-        return cls.from_document({"name": name, "sections": payload})
+        problem = cls._from_document({"name": name, "sections": payload}, bool(unmarked))
+        if unmarked:
+            warn_kk_unmarked(unmarked, str(path), stacklevel=2)
+        return problem
 
 
 # ---------------------------------------------------------------------------
@@ -600,7 +673,8 @@ class FitReport:
     ``chi2`` sums ``(weight * (sim - value) / sigma)^2``; ``covariance`` and
     ``correlation`` are over the free parameters in problem order, in their
     own units. ``stages`` lists what each stage did when a strategy ran.
-    ``curves`` hold every dataset at the solution.
+    ``curves`` hold every dataset at the solution; empty after
+    ``fit(..., curves="none")``.
     """
 
     parameters: List[FittedParameter]
@@ -751,8 +825,14 @@ def _array_report(reply, arrays: List[np.ndarray], section: Mapping[str, Any]) -
     return report
 
 
+def _with_curves(curves: str) -> bool:
+    if curves not in ("full", "none"):
+        raise ValueError(f"curves={curves!r}: use 'full' or 'none'")
+    return curves == "full"
+
+
 def fit(problem: FitProblem, strategy: Optional[Strategy] = None,
-        progress: Optional[ProgressFn] = None) -> FitReport:
+        progress: Optional[ProgressFn] = None, *, curves: str = "full") -> FitReport:
     """Fit ``problem``, by ``strategy`` (default: the problem's own; with
     none, every free parameter in one stage named ``fit``).
 
@@ -764,15 +844,25 @@ def fit(problem: FitProblem, strategy: Optional[Strategy] = None,
     called from several threads during a multi-start or global stage.
     Raising in it stops the
     fit; the error comes back as a ``ValueError`` naming it.
+
+    ``curves="none"`` leaves ``FitReport.curves`` empty and saves the
+    simulation that fills it; everything else in the report is the same.
     """
+    with_curves = _with_curves(curves)
     program, arrays, section = _program_arrays(problem, strategy)
-    return _array_report(_native().fit_program_arrays(program, arrays, progress), arrays, section)
+    reply = _native().fit_program_arrays(program, arrays, progress, with_curves)
+    return _array_report(reply, arrays, section)
 
 
-def evaluate(problem: FitProblem) -> FitReport:
-    """The report and curves at the start values, nothing moved."""
+def evaluate(problem: FitProblem, *, curves: str = "full") -> FitReport:
+    """The report and curves at the start values, nothing moved.
+
+    ``curves`` as in :func:`fit`.
+    """
+    with_curves = _with_curves(curves)
     program, arrays, section = _program_arrays(problem)
-    return _array_report(_native().evaluate_program_arrays(program, arrays), arrays, section)
+    reply = _native().evaluate_program_arrays(program, arrays, with_curves)
+    return _array_report(reply, arrays, section)
 
 
 # ---------------------------------------------------------------------------
@@ -837,7 +927,8 @@ def tournament(problem: FitProblem, strategies: Sequence[StrategyLike],
     chi2, then evaluations, then name; failed strategies last."""
     n = _native()
     cap = n.DEFAULT_ORDERING_CAP if cap is None else cap
-    out = json.loads(n.tournament_json_text(problem.to_json(), _strategies_json(strategies), cap))
+    program, arrays, _ = _program_arrays(problem)
+    out = json.loads(n.tournament_arrays(program, arrays, _strategies_json(strategies), cap))
     entries = []
     for e in out["entries"]:
         r = e["report"]
@@ -891,8 +982,9 @@ def benchmark(problem: FitProblem, strategies: Sequence[StrategyLike], seeds: Se
     per seed."""
     n = _native()
     cap = n.DEFAULT_ORDERING_CAP if cap is None else cap
-    out = json.loads(n.benchmark_json_text(problem.to_json(), _strategies_json(strategies),
-                                           [int(s) for s in seeds], cap))
+    program, arrays, _ = _program_arrays(problem)
+    out = json.loads(n.benchmark_arrays(program, arrays, _strategies_json(strategies),
+                                        [int(s) for s in seeds], cap))
     entries = [BenchmarkEntry(
         e["name"], e["rank"], _nan(e["mean_recovery"]), _nan(e["worst_recovery"]),
         _nan(e["mean_chi2_reduced"]), _nan(e["mean_evals"]), e["successes"],
@@ -913,9 +1005,19 @@ def draw_truth(problem: FitProblem, seed: int) -> Truth:
     """Draw every free parameter from its group's error law, then simulate
     every dataset on that truth with noise at its sigma. Deterministic per
     seed; ``data`` replaces the problem's to fit it."""
-    out = json.loads(_native().truth_json_text(problem.to_json(), int(seed)))
-    return Truth(out["seed"], {a: v for a, v in out["values"]},
-                 [Dataset.from_json(d) for d in out["data"]])
+    program, arrays, section = _program_arrays(problem)
+    text, pool = _native().truth_arrays(program, arrays, int(seed))
+    out = json.loads(text)
+    data = []
+    for item, sent, values in zip(out["data"], section.get("data", ()), pool, strict=True):
+        sigma = sent["sigma"]
+        if isinstance(sigma, dict):
+            sigma = arrays[sigma["$pool"]]
+            sigma = float(sigma[0]) if sigma.size == 1 else sigma
+        data.append(Dataset.from_json({
+            **item, "wavelengths": arrays[sent["wavelengths"]["$pool"]],
+            "values": values, "sigma": sigma}))
+    return Truth(out["seed"], {a: v for a, v in out["values"]}, data)
 
 
 # ---------------------------------------------------------------------------
@@ -991,6 +1093,8 @@ def plot_fit(report: FitReport, axes=None):
 
     Needs matplotlib; returns the figure.
     """
+    if not report.curves:
+        raise ValueError("the report has no curves to plot (was it made with curves='none'?)")
     import matplotlib.pyplot as plt
     n = len(report.curves)
     if axes is None:

@@ -187,6 +187,16 @@ build output to be regenerated.
 |---|---|---:|---|
 | `forensics__inspect_pdb.py` | `D:\navette_perf_forensics\inspect_pdb.py` | 4 486 | The `dbghelp` PDB reader used for the `.data`/`.text` symbol-shift evidence (mimalloc globals moving by `+0x80` at `300c170`). |
 
+## rebench0121 — the 0.12.1 re-run, `D:\navette_rebench_0121\`
+
+Written after `../HISTORY.md`, for
+[`../2026-12-rebench-0.12.1.md`](../2026-12-rebench-0.12.1.md).
+
+| File | Holds |
+|---|---|
+| `rebench0121__07ca063.jsonl`, `rebench0121__8ceea66.jsonl`, `rebench0121__eec2453.jsonl` | One build each: 17 matrix cases × 3 thread counts × 6 rounds, 306 records. |
+| `rebench0121__run.py` | The script that ran it (`--rounds 6`). |
+
 ## In-repo bench results cited by `../HISTORY.md`
 
 The five files below are already tracked in the repository; they are copied

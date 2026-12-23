@@ -17,6 +17,43 @@ All notable changes to Navette are recorded here. Work items reference
   refit to the measurement. `legacy_kk_nk` returns what 0.12.3 did. See
   `docs/fitting.md` section 5. The converter is temporary and planned for
   removal in 0.15.0.
+- **`curves="full" | "none"` on `fit()` and `evaluate()`.** `"none"` leaves
+  `FitReport.curves` empty and skips the simulation that fills it. The default
+  is `"full"`, and the rest of the report is the same bit for bit.
+- **A shared wavelength grid in saved fits.** `FitProblem.save(path,
+  shared_grid=True)` and `to_document(shared_grid=True)` write the grid once as
+  `fit.wavelengths` when every `data` and `nk_data` entry has the same one. The
+  default stays `False`: files with a shared grid need 0.12.3 or later.
+- **A warning for old files with Kramers-Kronig models.** Documents that use
+  `TaucLorentz`, `CodyLorentz`, `UBF` or `BSplineEps` are now saved with
+  `kk_transform: 2`, and loading one without it warns that its parameters may
+  need converting. navette 0.12.3 and earlier refuse the marked files, because
+  they would compute a different n. Files without these models do not change.
+- **A `fast` extra**, `pip install navette[fast]`, which installs `orjson`.
+  It speeds up writing the fit request and changes no result. `all` includes
+  it; navette still runs without it.
+
+### Performance
+
+- **`tournament`, `benchmark` and `draw_truth` send their arrays as NumPy
+  arrays**, as `fit()` and `evaluate()` do since 0.12.3, and `draw_truth` gets
+  its result back the same way. With 16 bands x 2 001 wavelengths and `orjson`
+  installed, `draw_truth` went from 36 to 11 ms, `tournament` from 30 to 24 ms
+  and `benchmark` from 37 to 30 ms (`fit/bench_other_doors.py`). Results are
+  the same bit for bit. The other calls that use JSON stay as they are: each
+  takes less than 4 ms in total.
+- **The 0.12.1 speed-ups were measured again**, this time with the raw data
+  kept. The `[0.12.1]` table and the README rows carry the new values; most
+  changed by 2 points or less, the largest by 6. One case was slower in 0.12.1
+  than in 0.12.0: `simulate` with 24 films on 61 wavelengths x 5 angles at 16
+  threads, by 27 % (67 to 85 µs). The next entry fixes it. See
+  `docs/perf/2026-12-rebench-0.12.1.md`.
+- **`simulate` on small grids is faster with several threads.** Between 2 048
+  and 32 768 point-layers, the calling thread now computes while the thread
+  pool wakes up instead of waiting for it. On the case above, 16 threads take
+  62 µs instead of 88; at normal incidence only (24 films, 301 wavelengths), 32
+  threads take 64 µs instead of 131. Results are the same bit for bit. Larger
+  grids, thickness refinement and CPUs without AVX2 do not change.
 
 ### Fixed
 
@@ -206,11 +243,15 @@ targets, dispersive materials), one machine, 1 / 16 / 32 threads:
 
 | | vs 0.12.0 | vs before 0.12 (`07ca063`) |
 |---|---|---|
-| `simulate` | −51 / −26 / −21 % | −76 / −54 / −44 % |
-| refine, analytic Jacobian | −20 / −8 / −6 % | −52 / −43 / −39 % |
-| refine, finite differences | −44 / −34 / −28 % | −76 / −70 / −60 % |
+| `simulate` | −53 / −29 / −15 % | −77 / −58 / −42 % |
+| refine, analytic Jacobian | −21 / −13 / −10 % | −52 / −47 / −41 % |
+| refine, finite differences | −45 / −33 / −30 % | −76 / −69 / −60 % |
 
-Graded layers gain most (`simulate` −71 % at one thread vs 0.12.0),
+(Re-measured for 0.13.0, `docs/perf/2026-12-rebench-0.12.1.md`. The run also
+found `simulate` 27 % slower than 0.12.0 on a grid of 61 wavelengths x 5
+angles at 16 threads.)
+
+Graded layers gain most (`simulate` −72 % at one thread vs 0.12.0),
 since the alternating-layer reuse of 0.12.0 never applied to them.
 
 ### Changed

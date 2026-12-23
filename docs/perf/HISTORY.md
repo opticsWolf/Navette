@@ -553,6 +553,9 @@ reuse they cannot use is replaced by vectorised arithmetic.
 
 ### 4.5 The 0.12.1 release numbers — documented, not raw
 
+> **Update, 2026-12-23:** measured again with raw data in
+> [2026-12-rebench-0.12.1.md](2026-12-rebench-0.12.1.md). This section describes the state before that.
+
 `CHANGELOG.md` (0.12.1) and `docs/perf/README.md` state, for the realistic
 case versus 0.12.0 at 1 / 16 / 32 threads:
 
@@ -1455,6 +1458,10 @@ originals); this note is the record.
 
 ### 9.3 The 0.12.1 release table has no raw data, and its composites do not all multiply out
 
+> **Settled, 2026-12-23:** one run now covers all three builds
+> ([2026-12-rebench-0.12.1.md](2026-12-rebench-0.12.1.md)), and the README row comes from it:
+> −77 / −58 / −42 %.
+
 Two separate problems.
 
 **(a) No raw file.** §4.5's table is documented (`CHANGELOG.md`,
@@ -1553,13 +1560,16 @@ report, and no risk of citing a stale copy.
 
 ## 10. Open items
 
-1. **Re-measure the guarded 0.12.1 build on the matrix.** Everything in §4.5
+1. *(Settled 2026-12-23, [2026-12-rebench-0.12.1.md](2026-12-rebench-0.12.1.md).)*
+   **Re-measure the guarded 0.12.1 build on the matrix.** Everything in §4.5
    is documentary. A single `bench_conditions.py` run at `eec2453` versus
    `8ceea66` would turn the release table into data and settle §9.3(b).
 2. **The `eval`-phase metric is useless for solve work.** If the rebench is
    re-run, time `simulate` directly; `eval` is dominated by assembly and
    cannot see a 1 µs change (§5.9).
-3. **`ext_small` and `wl_61` at 16/32 T.** The 2048 cut-off is documented to
+3. *(Measured 2026-12-23: `ext_small` is fixed; `wl_61` is 27 % slower than
+   0.12.0 at 16 T in 0.12.1, fixed for 0.13.0.)*
+   **`ext_small` and `wl_61` at 16/32 T.** The 2048 cut-off is documented to
    fix `ext_small`; nothing in the data shows its effect on `wl_61`, whose
    16 T cell regressed by 20.6 % under unguarded B2. Worth one measurement.
 4. **P8 (PyO3 boundary)** was never measured. On tiny batches it could matter
@@ -1577,7 +1587,8 @@ report, and no risk of citing a stale copy.
    1.18e-11 → 2.68e-11 absolute, 3e-8 nm peak shift). Accepted in the
    CHANGELOG; a compensated `crecip` (Smith's algorithm) would remove part of
    it at some cost, and nobody measured that trade.
-8. **The 16 T regressions** in B1 (ang_0 +4.8 %, ang_29 +4.2 %) are unexplained
+8. *(Measured 2026-12-23: not present in the released build, both −13 %.)*
+   **The 16 T regressions** in B1 (ang_0 +4.8 %, ang_29 +4.2 %) are unexplained
    and probably noise, but they have not been re-measured.
 9. **AVX-512 / ARM.** The kernel is AVX2+FMA only; Apple silicon falls back to
    scalar and keeps 0.12.0 numbers. There is no NEON path and no plan for one.

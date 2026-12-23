@@ -114,6 +114,10 @@ draws the curves (it needs matplotlib).
 `evaluate(problem)` returns the same report at the start values without
 moving anything. It is the model's prediction for your data.
 
+Both take `curves="none"` when you only want the numbers: `report.curves`
+is then empty and the simulation that fills it does not run. Everything
+else in the report is the same.
+
 Strongly correlated parameters show up as large error bars and
 off-diagonal correlations near ±1. The fitted curve can still be right
 when the individual numbers are not; the Sellmeier part of
@@ -291,7 +295,8 @@ doc, reports = convert_kk_document(json.loads(text), {
 - `convert_kk_document` updates start values and bounds in the `fit` section
   but leaves every `prior` as it is. The report names those on converted
   parameters: one centred on an old fitted value would pull the next fit back.
-- Convert a file once. It does not record that it was converted.
+- Convert a file once. `convert_kk_document` marks its result (below) and
+  refuses a file that has the mark.
 - Film thicknesses and other scalars fitted together with such a material
   also absorbed part of the error. Rerun those fits.
 
@@ -299,6 +304,16 @@ doc, reports = convert_kk_document(json.loads(text), {
 
 The converter is temporary and planned for removal in 0.15.0. Convert old
 files before then.
+
+**The `kk_transform` mark.** A document saved with one of these four models
+carries `"kk_transform": 2` at its top level: its parameters belong to the
+corrected transform. Loading one without the mark warns and names the
+materials (`FitProblem.load`, `FitProblem.from_document`, `load_program`,
+`load_document`). Convert the document, or add the key by hand if the
+parameters are right as they are. Saving a problem that was loaded without the
+mark does not add it. navette 0.12.3 and earlier refuse a marked file as having
+an unknown key; they would compute a different n from it. Documents without
+such a material are written as before.
 
 ### Free-form optical constants
 
@@ -362,8 +377,14 @@ its χ².
 saved document, `sections.fit.wavelengths` supplies the grid for entries
 in `data` and `nk_data` that omit their own `wavelengths`. An entry's
 explicit grid takes precedence. The chosen grid must have one wavelength
-per measured value in the spectrum or in each `nk_data` column. The
-0.12.3 writer includes the wavelengths in each entry.
+per measured value in the spectrum or in each `nk_data` column.
+`problem.to_document(shared_grid=True)` and `problem.save(path, shared_grid=True)`
+write the grid once at `sections.fit.wavelengths` when every `data` and
+`nk_data` entry shares the same grid (same length, bit-identical float64
+values), and leave `wavelengths` out of the entries; with differing grids,
+or no datasets, they write the ordinary per-entry form. The default
+`shared_grid=False` keeps each entry's wavelengths. Hoisted files need
+navette 0.12.3 or later to load.
 
 This is the shape a file holds. At run time `fit()` and `evaluate()` send
 the same document with each numeric array replaced by a `{"$pool": i}`
@@ -388,7 +409,10 @@ The engine has these entry points:
   same module, which take the document with each numeric array replaced by
   a `{"$pool": i}` marker plus the pool of arrays, and return the report
   with one `(simulated, kept)` pair per curve. They are private to the
-  bindings, and `navette.fit.fit()` and `evaluate()` are what call them.
+  bindings, and `navette.fit.fit()` and `evaluate()` are what call them;
+- `tournament_arrays`, `benchmark_arrays` and `truth_arrays` in
+  `navette::fit::doors`, which take the same markers and pool. They are what
+  `tournament()`, `benchmark()` and `draw_truth()` call.
 
 `fit_watched` and `run_strategy_watched` take a `Watcher`, a progress
 callback that can stop the fit.
