@@ -7,6 +7,10 @@ it so they are not lost; scope and order are decided when planning begins.
 
 ### D1. Re-run the 0.12.1 performance comparison and keep the raw data
 
+**Done for 0.13.0:** `docs/perf/2026-12-rebench-0.12.1.md`. The published numbers held
+and were updated. Left open: `simulate` on `wl_61` at 16 threads is 27 %
+slower than in 0.12.0.
+
 The 0.12.1 performance claims have no raw results behind them:
 
 - The CHANGELOG `[0.12.1]` table (simulate −51 / −26 / −21 % vs 0.12.0, FD

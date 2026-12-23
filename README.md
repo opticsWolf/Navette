@@ -51,8 +51,8 @@ against the numba reference implementation this engine replaced.
 | Batch `unweave_collection` | **1.15-2.29x** faster than before R5.1; still the one path that can trail the reference at extreme key counts | `navette_spectral_bench` |
 | One LM thickness optimize (synthesis), with needle re-fold | **2.1 ms**, re-fold **9.1 %** overhead | `bench_refold` |
 | One needle insertion, AR coating, 61 lambda, 4 -> 26 films | scan **2.2-2.6 ms**; LM re-optimize **19-66 ms** -- the scan is ~4 % of an insertion | `bench_needle_insertion` |
-| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **44-76 % faster** than before the 0.12 speed-up passes (1 / 16 / 32 threads: -76 / -54 / -44 %); 0.12.1's AVX2 kernel moves results by ~1e-14 | `bench_conditions.py` |
-| Analytic / finite-difference thickness refinement, same design | **39-76 % faster** (analytic -52 / -43 / -39 %, finite differences -76 / -70 / -60 %) | `bench_conditions.py` |
+| Synthesis `simulate`, 24 films x 301 lambda x 5 angles, dispersive materials | **42-77 % faster** than before the 0.12 speed-up passes (1 / 16 / 32 threads: -77 / -58 / -42 %); 0.12.1's AVX2 kernel moves results by ~1e-14 | `bench_conditions.py` |
+| Analytic / finite-difference thickness refinement, same design | **41-76 % faster** (analytic -52 / -47 / -41 %, finite differences -76 / -69 / -60 %) | `bench_conditions.py` |
 | `fit()` / `evaluate()`, 16 bands x 2 001 wavelengths | **3.9x / 5.6x faster** end to end with `orjson` installed (fit 67.27 → 17.36 ms, evaluate 60.64 → 10.88 ms); reply text **1 127 528 → 3 419 bytes**; the writer 5.17x faster with `orjson`, 1.29x without | `fit/bench_request_cost.py` |
 | Structure grid assert | **0.9 us** | `bench_grid_assert` |
 

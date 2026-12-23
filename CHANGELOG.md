@@ -42,6 +42,11 @@ All notable changes to Navette are recorded here. Work items reference
   and `benchmark` from 37 to 30 ms (`fit/bench_other_doors.py`). Results are
   the same bit for bit. The other calls that use JSON stay as they are: each
   takes less than 4 ms in total.
+- **The 0.12.1 speed-ups were measured again**, this time with the raw data
+  kept. The `[0.12.1]` table and the README rows carry the new values; most
+  changed by 2 points or less, the largest by 6. One case is slower in 0.12.1
+  than in 0.12.0: `simulate` with 24 films on 61 wavelengths x 5 angles at 16
+  threads, by 27 % (67 to 85 µs). See `docs/perf/2026-12-rebench-0.12.1.md`.
 
 ### Fixed
 
@@ -231,11 +236,15 @@ targets, dispersive materials), one machine, 1 / 16 / 32 threads:
 
 | | vs 0.12.0 | vs before 0.12 (`07ca063`) |
 |---|---|---|
-| `simulate` | −51 / −26 / −21 % | −76 / −54 / −44 % |
-| refine, analytic Jacobian | −20 / −8 / −6 % | −52 / −43 / −39 % |
-| refine, finite differences | −44 / −34 / −28 % | −76 / −70 / −60 % |
+| `simulate` | −53 / −29 / −15 % | −77 / −58 / −42 % |
+| refine, analytic Jacobian | −21 / −13 / −10 % | −52 / −47 / −41 % |
+| refine, finite differences | −45 / −33 / −30 % | −76 / −69 / −60 % |
 
-Graded layers gain most (`simulate` −71 % at one thread vs 0.12.0),
+(Re-measured for 0.13.0, `docs/perf/2026-12-rebench-0.12.1.md`. The run also
+found `simulate` 27 % slower than 0.12.0 on a grid of 61 wavelengths x 5
+angles at 16 threads.)
+
+Graded layers gain most (`simulate` −72 % at one thread vs 0.12.0),
 since the alternating-layer reuse of 0.12.0 never applied to them.
 
 ### Changed
