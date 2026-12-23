@@ -361,7 +361,7 @@ fn tauc_lorentz_nk<'py>(
     }
 }
 
-/// UBF monolog-Lorentz model with FFT-KK eps1 (may raise on bad params).
+/// UBF monolog-Lorentz model, eps1 by pole-corrected quadrature (may raise on bad params).
 #[pyfunction]
 fn ubf_nk<'py>(
     py: Python<'py>,

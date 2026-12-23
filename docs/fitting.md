@@ -63,6 +63,8 @@ By default (`"jacobian": "analytic"`) the fit builds its own Jacobian:
 
 `"fd"` differences every column over every residual: it is the cross-check, and the escape hatch if a result is ever in doubt. The two agree to about 1e-6 relative. Exact columns are also free of the rounding noise central differences pick up when a parameter's step is tiny (a summand starting at 0, say).
 
+When one of a parameter's two difference probes is refused — a `bandwidth` below 0, an angle above 90°, UBF `Eg` below 0 or `gamma` outside 0 to 3.9, for example — the slope comes from the allowed side. A fit can therefore start at the limit itself (`bandwidth` 0, 90°, `Eg` 0, or `gamma` 0 or 3.9) and standard errors exist there. Both `jacobian` modes do this, except the optional `basin_trf` backend with `jacobian="fd"`, which uses its own differences. The start value itself must still be one the model accepts.
+
 ### Addresses and selectors
 
 An address names one scalar:
@@ -113,6 +115,11 @@ draws the curves (it needs matplotlib).
 
 `evaluate(problem)` returns the same report at the start values without
 moving anything. It is the model's prediction for your data.
+
+Both take `curves="full"` (the default) or `curves="none"`; any other
+value is refused. With `"none"` you only get the numbers: `report.curves`
+is then empty and the simulation that fills it does not run. Everything
+else in the report is the same.
 
 Strongly correlated parameters show up as large error bars and
 off-diagonal correlations near ±1. The fitted curve can still be right
@@ -241,6 +248,82 @@ To fit a film's dispersion together with its thickness, put the model's
 numbers (`material[M].*`) and the thickness in one `FitProblem`.
 `NkDataset`s and spectra can share that problem.
 
+`UBF` refuses `Eg` below 0 and `gamma` outside 0 to 3.9 (ε₁ diverges at
+4); its default fit bounds are `gamma` in [0, 3.9] and `Eg` >= 0. Do not
+start `gamma` close to 3.9: n changes so steeply there that a fit can end
+in a poor solution.
+
+### Converting Kramers-Kronig models fitted with 0.12.3 or earlier
+
+Up to 0.12.3, `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps` returned
+a slightly wrong n (issue #8). Parameters fitted with those versions
+absorbed the error. For `UBF` that includes the part of ε₂ above 80 eV,
+which the old transform dropped. `convert_kk` converts one spec and
+`convert_kk_document` a saved program or materials file. You choose the
+mode, because the parameters do not show where they came from:
+
+| Mode | Parameters came from | What happens |
+|---|---|---|
+| `keep` | the literature, other software | unchanged; the report shows how far n moves |
+| `refit_data` | a navette fit, measured n, k at hand | refitted to the data; the best option |
+| `refit_curve` | a navette fit, measurement gone | recovered from the old fit's optimum, or refitted to the curve the old version returned |
+
+```python
+from navette.fit import convert_kk, convert_kk_document
+
+result = convert_kk(spec, "refit_curve", wavelengths=wl)
+print(result.summary())
+new_spec = result.spec
+
+doc, reports = convert_kk_document(json.loads(text), {
+    "TiO2": "refit_data",                 # uses the file's own fit.nk_data
+    "aSi": {"mode": "refit_curve", "wavelengths": wl, "hold": ["osc[*][2]"]},
+    "Ta2O5": "keep",
+}, window=(300, 1200))
+```
+
+- For `refit_curve`, pass the exact `wavelengths` of the original
+  measurement, the `sigma` of n and k if they were weighted differently, and
+  in `hold` the parameters the old fit kept fixed. A converged least-squares
+  fit meets one equation per free parameter, and that is enough to work out
+  the corrected parameters without the measurement: in the test cases they
+  are as good as a refit to it. The report then says `method: optimum`.
+- If the old fit had not converged, or a parameter sat at its bound, those
+  equations have no solution. The converter falls back to a plain refit to the
+  old curve (`method: curve`) and adds a note. That is common for `UBF` with
+  two or more oscillators; errors of 1e-3 to 2e-2 are typical, so use
+  `refit_data` there if you can.
+- A `window` alone samples evenly in wavelength. If the measurement had other
+  points the error can be ten times larger or more, up to 2e-2 for `UBF`.
+- The converted curve does not match the old one exactly, and should not:
+  the old fit missed the measurement where the transform was wrong.
+- Never use `refit_curve` on literature parameters. It would build the old
+  error into them.
+- Single parameters can move a lot, above all in `UBF`, while the curve
+  barely changes. `hold` keeps the ones you name.
+- `convert_kk_document` updates start values and bounds in the `fit` section
+  but leaves every `prior` as it is. The report names those on converted
+  parameters: one centred on an old fitted value would pull the next fit back.
+- Convert a file once. `convert_kk_document` marks its result (below) and
+  refuses a file that has the mark.
+- Film thicknesses and other scalars fitted together with such a material
+  also absorbed part of the error. Rerun those fits.
+
+`legacy_kk_nk(spec, wavelengths)` returns what 0.12.3 did.
+
+The converter is temporary and planned for removal in 0.15.0. Convert old
+files before then.
+
+**The `kk_transform` mark.** A document saved with one of these four models
+carries `"kk_transform": 2` at its top level: its parameters belong to the
+corrected transform. Loading one without the mark warns and names the
+materials (`FitProblem.load`, `FitProblem.from_document`, `load_program`,
+`load_document`). Convert the document, or add the key by hand if the
+parameters are right as they are. Saving a problem that was loaded without the
+mark does not add it. navette 0.12.3 and earlier refuse a marked file as having
+an unknown key; they would compute a different n from it. Documents without
+such a material are written as before.
+
 ### Free-form optical constants
 
 For a material no formula describes, three models make the optical
@@ -303,8 +386,14 @@ its χ².
 saved document, `sections.fit.wavelengths` supplies the grid for entries
 in `data` and `nk_data` that omit their own `wavelengths`. An entry's
 explicit grid takes precedence. The chosen grid must have one wavelength
-per measured value in the spectrum or in each `nk_data` column. The
-0.12.3 writer includes the wavelengths in each entry.
+per measured value in the spectrum or in each `nk_data` column.
+`problem.to_document(shared_grid=True)` and `problem.save(path, shared_grid=True)`
+write the grid once at `sections.fit.wavelengths` when every `data` and
+`nk_data` entry shares the same grid (same length, bit-identical float64
+values), and leave `wavelengths` out of the entries; with differing grids,
+or no datasets, they write the ordinary per-entry form. The default
+`shared_grid=False` keeps each entry's wavelengths. Hoisted files need
+navette 0.12.3 or later to load.
 
 This is the shape a file holds. At run time `fit()` and `evaluate()` send
 the same document with each numeric array replaced by a `{"$pool": i}`
@@ -329,7 +418,10 @@ The engine has these entry points:
   same module, which take the document with each numeric array replaced by
   a `{"$pool": i}` marker plus the pool of arrays, and return the report
   with one `(simulated, kept)` pair per curve. They are private to the
-  bindings, and `navette.fit.fit()` and `evaluate()` are what call them.
+  bindings, and `navette.fit.fit()` and `evaluate()` are what call them;
+- `tournament_arrays`, `benchmark_arrays` and `truth_arrays` in
+  `navette::fit::doors`, which take the same markers and pool. They are what
+  `tournament()`, `benchmark()` and `draw_truth()` call.
 
 `fit_watched` and `run_strategy_watched` take a `Watcher`, a progress
 callback that can stop the fit.

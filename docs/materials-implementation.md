@@ -47,14 +47,15 @@ Implemented kernels (pure Rust, free functions, rayon-parallel above 4096 pts):
 Cauchy, Cauchy+Urbach, Sellmeier (2/3-term), Sellmeier+Urbach, Lorentz,
 Drude, Drude–Lorentz, the EMA mixers (Lichtenecker, Looyenga, general power
 law, Maxwell-Garnett, Mori–Tanaka, Wiener bounds, roughness, Bruggeman) with
-their composition layer, the **Cody–Lorentz**, **UBF Cody–Lorentz** and
-**Tauc–Lorentz** FFT Kramers–Kronig paths (`kk.rs`, `cody_lorentz.rs`,
-`ubf.rs`, `tauc_lorentz.rs`), and **Forouhi–Bloomer** (2019 interband + 2021
-metal). Every dispersion model from the original library is on the Rust core,
-plus Tauc–Lorentz added on top.
+their composition layer, the **Cody–Lorentz** and **Tauc–Lorentz** FFT
+Kramers–Kronig paths (`kk.rs`, `cody_lorentz.rs`, `tauc_lorentz.rs`), the
+exact-quadrature ε₁ of **UBF Cody–Lorentz** (`ubf.rs`), and **Forouhi–Bloomer**
+(2019 interband + 2021 metal). Every dispersion model from the original library
+is on the Rust core, plus Tauc–Lorentz added on top.
 
 Parity: `tools/gen_golden.py` writes float64 references from the documented
-kernel formulas (with fastmath off, plain NumPy *is* the reference).
+kernel formulas (with fastmath off, plain NumPy *is* the reference for the
+FFT-based models; UBF uses the independent quadrature cited below).
 `cargo test -p navette-materials` loads them and checks abs+rel tolerance.
 
 ```
@@ -66,8 +67,9 @@ cody_single  cody_multi  fb_single  fb_multi  fb_edge  fb_metal
 ubf_single  ubf_multi  tauc_single  tauc_multi
 ```
 
-The Cody–Lorentz, UBF and Tauc–Lorentz cases exercise the FFT Kramers–Kronig
-path. A relaxed `rtol` was budgeted for FFT-library differences, but matching
+The Cody–Lorentz and Tauc–Lorentz cases exercise the FFT Kramers–Kronig path;
+the UBF cases come from an independent quadrature. A relaxed `rtol` was
+budgeted for FFT-library differences, but matching
 NumPy's `irfft` exactly (scale by 1/M, discard the DC/Nyquist imaginary parts)
 makes the `realfft` result agree with the NumPy reference to ≈1e-13 — well
 inside the committed 1e-9 tolerance, so the relaxed budget is headroom.
@@ -154,7 +156,11 @@ binding). On a newer toolchain these pins can be relaxed.
   Bruggeman, Maxwell-Garnett, Looyenga, Mori–Tanaka (with `model_args`), and the
   roughness subclass.
 * **UBF Cody–Lorentz** (`ubf.rs`, binding `ubf_nk`, `UBF_Cody_Lorentz.py`) — the
-  Monolog-Lorentz ε₂ generator reusing the shared `kk::kk_fft` and `kk::interp`.
+  Monolog-Lorentz ε₂ generator. Ported with the shared `kk::kk_fft`; since 0.13
+  ε₁ is a pole-corrected trapezoid rule on a sinh grid, evaluated at the wanted
+  energies only. ε₂ falls as E^(γ−4), too slowly for a grid that ends at 80 eV.
+  The derivation is in the module header; the golden files come from an
+  independent quadrature (`validation/parity/materials/ubf_reference.py`).
 * **Tauc–Lorentz** (`tauc_lorentz.rs`, binding `tauc_lorentz_nk`,
   `tauclorentz.py` → `TaucLorentz`) — added on top of the original library at
   request. Standard Jellison–Modine ε₂ (shared gap `Eg`, oscillators (A, E0, C))

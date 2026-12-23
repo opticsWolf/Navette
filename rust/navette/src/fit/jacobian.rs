@@ -29,17 +29,19 @@
 //!   Konstant, Cauchy or Sellmeier material differentiates in closed form
 //!   on its nk tables.
 //!
-//! Anything the source cannot express it differences, block by block; a
-//! block that fails to evaluate at a probe hands the whole Jacobian back
-//! to the driver's central differences, so refused trial points behave as
-//! before. `LmConfig::jacobian = Fd` skips this source entirely.
+//! Anything the source cannot express it differences, block by block. A
+//! column whose probe the model refuses (a value beyond a hard limit) is
+//! differenced over the whole residual vector by `lsq::lm`'s
+//! `difference_column`, which takes the slope from the allowed side; the
+//! other columns stay as they are. `LmConfig::jacobian = Fd` skips this
+//! source entirely.
 
 use std::collections::HashSet;
 
 use num_complex::Complex64;
 use rayon::prelude::*;
 
-use crate::lsq::lm::JacobianSource;
+use crate::lsq::lm::{JacobianSource, difference_column};
 use crate::smatrix::needle_operator::{
     block_flux_factors, build_stack_fields_range_dual, thickness_slopes_ddz,
 };
@@ -372,7 +374,8 @@ impl<'a, 'w> FitJacobian<'a, 'w> {
     }
 
     /// Column `j` at `u`, the analytic thickness parts left open. `None`
-    /// when a probe fails: the driver then differences everything.
+    /// when a probe is refused: `fill` then differences it from the other
+    /// side.
     fn column(
         &self,
         u: &[f64],
@@ -589,13 +592,20 @@ impl JacobianSource for FitJacobian<'_, '_> {
             };
             base_sa.push(sa);
         }
-        let columns: Vec<Option<Column>> = (0..n)
-            .into_par_iter()
-            .map(|j| self.column(u, j, &base, &base_sa))
-            .collect();
-        let Some(columns) = columns.into_iter().collect::<Option<Vec<Column>>>() else {
-            return Ok(None);
+        let marked = |u: &[f64], out: &mut Vec<f64>| {
+            c.residuals_or_refused(u, self.m, out);
+            Ok(())
         };
+        let columns = (0..n)
+            .into_par_iter()
+            .map(|j| match self.column(u, j, &base, &base_sa) {
+                Some(col) => Ok(col),
+                None => difference_column(&marked, u, j).map(|(col, _)| Column {
+                    rows: col.into_iter().enumerate().collect(),
+                    thickness: Vec::new(),
+                }),
+            })
+            .collect::<Result<Vec<Column>, String>>()?;
 
         jac.clear();
         jac.resize(self.m * n, 0.0);
@@ -837,6 +847,44 @@ mod tests {
                     (x - y).abs() <= rel * scale,
                     "column {j} row {i}: {x} vs {y} (column scale {scale})"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_probe_changes_only_its_own_column() {
+        // Past 90 degrees the angle is refused; below, the slope is real.
+        let addrs = ["layer[main:0].thickness", "material[TiO2].A"];
+        let data = [("default", "Rs", 90.0), ("default", "R_avg", 8.0)];
+        let fill = |p: &FitProblem| {
+            let c = Compiled::new(p).unwrap();
+            let u = vec![0.0; c.free.len()];
+            let src = FitJacobian::new(&c, None).unwrap();
+            let mut jac = Vec::new();
+            let m = src.fill(&u, &mut jac).unwrap().expect("declined");
+            let mut fd = Vec::new();
+            let marked = |u: &[f64], out: &mut Vec<f64>| {
+                c.residuals_or_refused(u, m, out);
+                Ok(())
+            };
+            build_jacobian(&marked, &u, &mut fd).unwrap();
+            (jac, fd, m)
+        };
+        let mut with = addrs.to_vec();
+        with.push("data[d0].angle_offset");
+        let (all, fd, m) = fill(&problem(&data, &with));
+        let scale = (0..m).map(|i| all[i * 3 + 2].abs()).fold(0.0, f64::max);
+        assert!(scale > 0.0 && scale < 1e10, "column scale {scale}");
+        for i in 0..m {
+            assert_eq!(all[i * 3 + 2].to_bits(), fd[i * 3 + 2].to_bits());
+        }
+        // The thickness column on the other dataset is still the analytic
+        // one, not a difference: the same bits as in a fit without the offset.
+        let (two, _, m2) = fill(&problem(&data, &addrs));
+        assert_eq!(m, m2);
+        for i in m / 2..m {
+            for j in 0..2 {
+                assert_eq!(all[i * 3 + j].to_bits(), two[i * 2 + j].to_bits());
             }
         }
     }

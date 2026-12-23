@@ -86,6 +86,45 @@ pub(crate) fn collect_solve_points<T: Send>(
     )
 }
 
+/// [`collect_solve_points`] for a sweep about as short as waking the pool.
+///
+/// A parallel iterator started outside the pool leaves the calling thread idle
+/// until the workers are awake. Here it takes points from the same queue as a
+/// few helpers instead. Inside a pool there is nothing to wake, so the normal
+/// split runs. Every point is computed the same way on either path.
+#[cfg(any(target_arch = "x86_64", test))]
+pub(crate) fn collect_small_grid<T: Send + Clone + Default>(
+    points: usize,
+    layers: usize,
+    point: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    // Measured with 4 to 7 on 32 hardware threads: more helpers win at 8 threads
+    // and lose at 32, where each one costs more to wake than it computes.
+    const MAX_HELPERS: usize = 5;
+
+    if rayon::current_thread_index().is_some() || solve_grid_min_len(points, layers).is_none() {
+        return collect_solve_points(points, layers, point);
+    }
+    let helpers = (rayon::current_num_threads() - 1).min(MAX_HELPERS);
+    let mut out = vec![T::default(); points];
+    let queue = std::sync::Mutex::new(out.iter_mut().enumerate());
+    let drain = || {
+        loop {
+            // The lock is released before the point is computed.
+            let next = queue.lock().unwrap().next();
+            let Some((k, slot)) = next else { break };
+            *slot = point(k);
+        }
+    };
+    rayon::in_place_scope(|s| {
+        for _ in 0..helpers {
+            s.spawn(|_| drain());
+        }
+        drain();
+    });
+    out
+}
+
 /// Configured solver: validated inputs + precomputed index caches.
 /// `indices_layer_major` is `(n_layers, n_wavs)` row-major complex.
 pub struct Solver {
@@ -3070,6 +3109,21 @@ mod tests {
             .install(|| collect_solve_points(points, 24, |i| (i, rayon::current_num_threads())));
         assert_eq!(got, (0..points).map(|i| (i, 2)).collect::<Vec<_>>());
         with_solve_grid(8, 2, || (), |_| panic!("tiny sweep must stay serial"));
+    }
+
+    #[test]
+    fn small_grid_is_ordered_inside_and_outside_a_pool() {
+        for points in [0, 1, 7, 75, 376] {
+            let want: Vec<usize> = (0..points).map(|i| i * i).collect();
+            assert_eq!(collect_small_grid(points, 104, |i| i * i), want);
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let got =
+            pool.install(|| collect_small_grid(75, 104, |i| (i, rayon::current_num_threads())));
+        assert_eq!(got, (0..75).map(|i| (i, 2)).collect::<Vec<_>>());
     }
 
     /// (n_layers, n_wavs) row-major complex indices.

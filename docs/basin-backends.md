@@ -18,7 +18,12 @@ constraints. Free coordinates stay strictly interior; equal bounds fix
 coordinates. All-fixed problems need one residual evaluation and no Jacobian.
 Fallback differences use Basin's central `BoundedFiniteDiff`, with feasible
 one-sided stencils near bounds and zero columns for fixed coordinates. Navette's
-finite-bound input contract is retained.
+finite-bound input contract is retained. With `jacobian="fd"` the TRF backend
+uses these bounded differences (`lsq/basin.rs`), which keep probes inside the
+box but do not take the slope from the allowed side when the model refuses a
+value. The default `jacobian="analytic"` serves `FitJacobian`; a column whose
+probe the model refuses is differenced by `difference_column` in `lsq/lm.rs`
+(used by `fit/jacobian.rs`), which takes the slope from the allowed side alone.
 
 ## Configuration mapping
 

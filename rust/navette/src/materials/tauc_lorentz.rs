@@ -2,8 +2,8 @@
 //! Tauc–Lorentz dielectric model (Jellison & Modine, 1996).
 //!
 //! ε₂ is the analytic Tauc–Lorentz form; ε₁ is recovered by the same FFT
-//! Kramers–Kronig path used by [`crate::materials::cody_lorentz`] and [`crate::materials::ubf`]
-//! (so the KK convention is identical across all KK-based models here, and the
+//! Kramers–Kronig path used by [`crate::materials::cody_lorentz`]
+//! (so the KK convention is identical across the FFT-based models here, and the
 //! result is parity-tested against the NumPy FFT reference). For a shared
 //! optical gap `Eg` and oscillators j = (A, E0, C):
 //!
@@ -12,7 +12,7 @@
 //!
 //! n̂ = √(ε₁ + i·ε₂).  Oscillator layout is (N_osc, 3): columns (A, E0, C).
 //!
-//! Note: ε₁ here is the numerical FFT-KK transform of ε₂ on the 0.01–80 eV
+//! Note: ε₁ here is the numerical FFT-KK transform of ε₂ on the 0–80 eV
 //! grid, matching the library's other KK models. If the closed-form
 //! Jellison–Modine ε₁ (atan/ln terms) is ever required instead, it would be a
 //! separate analytic routine; the FFT-KK route is chosen for consistency.

@@ -11,7 +11,7 @@ build-backend = "maturin"
 
 [project]
 name = "navette"
-version = "0.12.3"
+version = "0.13.0"
 description = "A high-performance optical engine utilizing a Scattering Matrix algorithm for stable simulation of light in stratified media."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -56,8 +56,11 @@ dependencies = [
 # Single aggregated native extension (navette._navette with all engines).
 # Dev install: maturin develop --release   (from the repo root)
 numba = ["numba>=0.61.0"]
+# Optional JSON writer accelerator for FitProblem.to_json(). 3.9.3 is the
+# first release with cp312 wheels for Windows x64, manylinux x86_64 and macOS.
+fast = ["orjson>=3.9.3"]
 dev = ["pytest", "maturin>=1.5,<2.0"]
-all = ["numba>=0.61.0", "pytest", "maturin>=1.5,<2.0"]
+all = ["numba>=0.61.0", "orjson>=3.9.3", "pytest", "maturin>=1.5,<2.0"]
 
 [project.urls]
 Homepage = "https://github.com/opticsWolf/Navette"

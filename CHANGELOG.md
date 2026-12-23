@@ -5,6 +5,117 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.13.0] - corrected Kramers-Kronig models
+
+**Results change** for `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`:
+their n was slightly wrong in every earlier release (issue #8). No other model
+is affected.
+
+**Before you upgrade:**
+
+- Parameters **fitted** with 0.12.3 or earlier absorbed the error. Convert them
+  with `convert_kk` or `convert_kk_document` (`docs/fitting.md` section 5), or
+  refit. Parameters from the literature or from other software need no change.
+- Files with these models that 0.13.0 saves cannot be read by 0.12.3 or
+  earlier.
+- `UBF` now refuses `gamma` outside 0 to 3.9 and a negative `Eg`.
+
+The release also carries the items of `docs/plans/release_0_13_plan.md`: fits
+without curves, a shared wavelength grid in saved fits, faster exploration
+calls, and `simulate` on small grids. Fits no longer get stuck on values the
+engine refuses to go beyond.
+
+### Added
+
+- **`convert_kk` and `convert_kk_document` in `navette.fit`** carry
+  `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps` parameters fitted with
+  0.12.3 or earlier over to the corrected transform (below): `keep`,
+  `refit_data` or `refit_curve`, for single specs, nested ones and whole
+  program files. Where the old fit had converged, `refit_curve` is as good as a
+  refit to the measurement. `legacy_kk_nk` returns what 0.12.3 did. See
+  `docs/fitting.md` section 5. The converter is temporary and planned for
+  removal in 0.15.0.
+- **`curves="full" | "none"` on `fit()` and `evaluate()`.** `"none"` leaves
+  `FitReport.curves` empty and skips the simulation that fills it. The default
+  is `"full"`, and the rest of the report is the same bit for bit.
+- **A shared wavelength grid in saved fits.** `FitProblem.save(path,
+  shared_grid=True)` and `to_document(shared_grid=True)` write the grid once as
+  `fit.wavelengths` when every `data` and `nk_data` entry has the same one. The
+  default stays `False`: files with a shared grid need 0.12.3 or later.
+- **A warning for old files with Kramers-Kronig models.** Documents that use
+  `TaucLorentz`, `CodyLorentz`, `UBF` or `BSplineEps` are now saved with
+  `kk_transform: 2`, and loading one without it warns that its parameters may
+  need converting. navette 0.12.3 and earlier refuse the marked files, because
+  they would compute a different n. Files without these models do not change.
+- **A `fast` extra**, `pip install navette[fast]`, which installs `orjson`.
+  It makes `FitProblem.to_json()` about four times faster and changes no
+  result. `fit()`, `evaluate()` and the calls below do not use it. `all`
+  includes it; navette still runs without it.
+
+### Performance
+
+- **`tournament`, `benchmark` and `draw_truth` send their arrays as NumPy
+  arrays**, as `fit()` and `evaluate()` do since 0.12.3, and `draw_truth` gets
+  its result back the same way. With 16 bands x 2 001 wavelengths, `draw_truth`
+  went from 36 to 11 ms, `tournament` from 30 to 24 ms and `benchmark` from 37
+  to 30 ms (`fit/bench_other_doors.py`, with `orjson` installed, which only the
+  old version used). Results are the same bit for bit. The other calls that use JSON stay as they are: each
+  takes less than 4 ms in total.
+- **The 0.12.1 speed-ups were measured again**, this time with the raw data
+  kept. The `[0.12.1]` table and the README rows carry the new values; most
+  changed by 2 points or less, the largest by 6. One case was slower in 0.12.1
+  than in 0.12.0: `simulate` with 24 films on 61 wavelengths x 5 angles at 16
+  threads, by 27 % (67 to 85 µs). The next entry fixes it. See
+  `docs/perf/2026-12-rebench-0.12.1.md`.
+- **`simulate` on small grids is faster with several threads.** Between 2 048
+  and 32 768 point-layers, the calling thread now computes while the thread
+  pool wakes up instead of waiting for it. On the case above, 16 threads take
+  62 µs instead of 88; at normal incidence only (24 films, 301 wavelengths), 32
+  threads take 64 µs instead of 131. Results are the same bit for bit. Larger
+  grids, thickness refinement and CPUs without AVX2 do not change.
+
+### Fixed
+
+- **Fits no longer get stuck on a value the engine refuses to go beyond.** A
+  slope is measured by moving a parameter a little both ways. When one of the
+  two was refused, for example a negative `bandwidth` or an angle above 90
+  degrees, the parameter froze there and the fit still reported that it had
+  converged. The slope now comes from the allowed side alone. Standard errors
+  are also available at such a value; before, the whole covariance was missing.
+  Both `jacobian` modes have the fix, except basin's TRF backend with
+  `jacobian="fd"`, which computes its own differences. Fits in which nothing is
+  refused keep their results bit for bit.
+- **ε₁ of the Kramers-Kronig models (issue #8). Results change.**
+  `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`, alone or nested in an
+  EMA or `Roughness` spec, returned an n that was off by typically 3e-3 to
+  1.3e-2 near the absorption edge and slightly too low in the visible. ε₂ was
+  right. `kk_fft` read its result back one 9.8 meV sample low, had no sample at
+  E = 0 in the odd extension, and convolved with a periodic kernel. n of
+  `TaucLorentz`, `CodyLorentz` and `BSplineEps` now agrees with independent
+  quadrature to about 1e-4 or better, at the same FFT length. The KK grid is
+  E = h, 2h, … 80 eV with h = 80/8192 (`GRID_MIN` was 0.01).
+- **`UBF` no longer uses the FFT; its ε₁ is exact.** The model's ε₂ falls only as
+  E^(γ−4), so the grid's end at 80 eV cost far more than the 6e-4 documented
+  for other models: up to 3e-2 in ε₁ (6e-3 in n) for fitted films with γ
+  around 2, nearly constant over the visible and infrared. A converged
+  quadrature at the wanted energies replaces the FFT for this model. It agrees
+  with 30-digit references to about 2e-12 of the oscillator's peak, resolves
+  lines and Urbach tails narrower than the old 9.8 meV step, and has no upper
+  energy limit. It is also faster: 15 µs instead of 0.3 ms for one oscillator
+  at 50 wavelengths, 0.36 instead of 0.42 ms for five at 500.
+- The parity goldens of the three models moved with the NumPy reference, which
+  had the same errors. Those of `UBF` now come from an independent quadrature.
+  New unit tests check the transform against the analytic Lorentz pair.
+
+### Changed
+
+- **`UBF` refuses parameters its transform does not exist for.** `gamma` must
+  lie in 0 to 3.9 (ε₁ diverges at 4; the old grid returned a number that
+  depended on where it ended) and `Eg` must not be negative. A fit treats such
+  a trial point like any other the model refuses, and the default upper bound
+  of `gamma` is now 3.9. Do not start `gamma` close to that bound: n changes so
+  steeply there that a fit can end in a poor solution.
+
 ## [0.12.3] - the fit marshaling pass
 
 0.12.3 carries the plan in `docs/plans/release_0_12_3_plan.md`. `fit()` and
@@ -23,9 +134,9 @@ results are bit-exact: no pin moved and no public signature changed.
   and `BSplineEps`, alone or nested in an EMA or `Roughness` spec, return an n
   that is typically off by 3e-3 to 2e-2 near the absorption edge and by about
   1e-3 in the visible and near infrared. No other model is affected. The fix
-  is merged for 0.13.0 and will change results. Parameters from the literature
-  stay valid. Parameters fitted with 0.12.3 or earlier absorbed the error and
-  will need a refit, so keep the measured data.
+  is in 0.13.0 and changes results. Parameters from the literature stay valid.
+  Parameters fitted with 0.12.3 or earlier absorbed the error; 0.13.0 can
+  convert them.
 
 ### Performance
 
@@ -175,11 +286,15 @@ targets, dispersive materials), one machine, 1 / 16 / 32 threads:
 
 | | vs 0.12.0 | vs before 0.12 (`07ca063`) |
 |---|---|---|
-| `simulate` | −51 / −26 / −21 % | −76 / −54 / −44 % |
-| refine, analytic Jacobian | −20 / −8 / −6 % | −52 / −43 / −39 % |
-| refine, finite differences | −44 / −34 / −28 % | −76 / −70 / −60 % |
+| `simulate` | −53 / −29 / −15 % | −77 / −58 / −42 % |
+| refine, analytic Jacobian | −21 / −13 / −10 % | −52 / −47 / −41 % |
+| refine, finite differences | −45 / −33 / −30 % | −76 / −69 / −60 % |
 
-Graded layers gain most (`simulate` −71 % at one thread vs 0.12.0),
+(Re-measured for 0.13.0, `docs/perf/2026-12-rebench-0.12.1.md`. The run also
+found `simulate` 27 % slower than 0.12.0 on a grid of 61 wavelengths x 5
+angles at 16 threads.)
+
+Graded layers gain most (`simulate` −72 % at one thread vs 0.12.0),
 since the alternating-layer reuse of 0.12.0 never applied to them.
 
 ### Changed

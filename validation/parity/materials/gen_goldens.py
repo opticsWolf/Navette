@@ -22,6 +22,8 @@ Rust side needs no JSON parser.
 import os
 import numpy as np
 
+from ubf_reference import ubf_nk
+
 HC = 1239.8419843320028  # eV·nm
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "goldens")
 os.makedirs(OUT, exist_ok=True)
@@ -140,20 +142,23 @@ _CL_GRID_N = 8192
 _CL_M = 1
 while _CL_M < 2 * _CL_GRID_N + 1:
     _CL_M <<= 1                          # 32768
-_CL_E_FULL = np.linspace(0.01, 80.0, _CL_GRID_N)
-_CL_H = np.empty(_CL_M // 2 + 1, dtype=np.complex128)
-_CL_H[0] = 0.0
-_CL_H[1:] = -1j
+_CL_E_FULL = 80.0 / _CL_GRID_N * np.arange(1, _CL_GRID_N + 1)
+# Band-limited Hilbert kernel: 2/(pi*m) at odd lags m, 0 at even ones.
+_CL_LAG = np.zeros(_CL_M)
+_odd = np.arange(1, _CL_M // 2, 2)
+_CL_LAG[_odd] = 2.0 / (np.pi * _odd)
+_CL_LAG[-_odd] = -2.0 / (np.pi * _odd)
+_CL_H = np.fft.rfft(_CL_LAG)
 
 
 def cody_kk(eps2, eps_inf):
     N, M = _CL_GRID_N, _CL_M
     buf = np.zeros(M, dtype=np.float64)
     buf[N + 1: N + 1 + N] = eps2
-    buf[1: N + 1] = -eps2[::-1]
+    buf[0: N] = -eps2[::-1]              # buf[N] is E = 0
     F = np.fft.rfft(buf)
     hilb = np.fft.irfft(F * _CL_H, n=M)
-    return eps_inf - hilb[N: N + N]
+    return eps_inf - hilb[N + 1: N + 1 + N]
 
 
 def cody_lorentz_nk(wl, Eg, Et, Eu, osc, eps_inf):
@@ -197,48 +202,6 @@ def fb_metal(wl, n_inf, fe, ib):
     for (Eg, A, B, C) in ib:
         t = fb_term(E, Eg, A, B, C); n += t.real; k += t.imag
     return n + 1j * k
-
-
-def ubf_eps2(E, osc):
-    """Monolog-Lorentz ε₂; osc rows [Eg, Ec, β, A, Γ, γ]. Replicates fast paths."""
-    E = np.asarray(E, dtype=np.float64)
-    out = np.zeros_like(E)
-    for i in range(E.shape[0]):
-        Ei = E[i]
-        if Ei < 1e-9:
-            continue
-        Ei_sq = Ei * Ei
-        val = 0.0
-        for (Eg, Ec, Beta, A, G, Y) in osc:
-            x = Beta * (Ei - Eg)
-            if x > 50.0:
-                base = x
-            elif x < -50.0:
-                base = 0.0
-            else:
-                base = np.log(1.0 + np.exp(x))
-            if Y == 2.0:
-                band = base * base
-            elif Y == 0.5:
-                band = np.sqrt(base)
-            elif Y == 1.0:
-                band = base
-            else:
-                band = base ** Y
-            denom = (Ei_sq - Ec * Ec) ** 2 + (G * Ei) ** 2
-            lorentz = (Ei * G * Ec) / denom
-            val += (A / Ei) * band * lorentz
-        out[i] = val
-    return out
-
-
-def ubf_nk(wl, osc, eps_inf):
-    target_E = HC / wl
-    eps2_full = ubf_eps2(_CL_E_FULL, osc)
-    eps1_full = cody_kk(eps2_full, eps_inf)
-    eps1_t = np.interp(target_E, _CL_E_FULL, eps1_full)
-    eps2_t = ubf_eps2(target_E, osc)
-    return np.sqrt(eps1_t + 1j * eps2_t)
 
 
 def tauc_eps2(E, Eg, osc):

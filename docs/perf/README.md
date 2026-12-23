@@ -17,6 +17,7 @@ on the development machine; those are not in the repository.
 | [2026-12-pass3.md](2026-12-pass3.md) | Pass 3 (`e32579d`): the 17-case realistic matrix, parallel column-major QR, LM optics cache, alternating-layer reuse, and B1/B2 measured on the matrix. |
 | [2026-12-review-0.12.1-accuracy.md](2026-12-review-0.12.1-accuracy.md) | 0.12.1 pre-release accuracy review of B1/B2 against a 60-digit mpmath reference (Brewster, grazing, TIR, SPR, thick absorbers, filters); the four guards B2 had dropped, and why `lm_check.py` failed. |
 | [2026-12-fit-marshaling.md](2026-12-fit-marshaling.md) | Fit request and reply costs across three dataset shapes. |
+| [2026-12-rebench-0.12.1.md](2026-12-rebench-0.12.1.md) | The released 0.12.1 build measured against 0.12.0 and `07ca063`, with raw data; confirms the published gains, finds one regression (`wl_61` at 16 threads), and records the small-grid `simulate` fix in 0.13.0. |
 
 ## Result of 0.12 (pass 3 report, realistic baseline)
 
@@ -46,8 +47,9 @@ found that the B2 patch as measured had dropped four numerical guards of
 the scalar path (cancellation-free complex sqrt, `EPS_COS`, flux floor,
 `LOG_MIN_SQ`); 0.12.1 ships with them restored, which costs about 15 % of
 B2's gain on one thread. Realistic case vs 0.12.0, 1 / 16 / 32 threads:
-`simulate` −51 / −26 / −21 %, analytic refine −20 / −8 / −6 %,
-finite-difference refine −44 / −34 / −28 %. The patch files below are kept
+`simulate` −53 / −29 / −15 %, analytic refine −21 / −13 / −10 %,
+finite-difference refine −45 / −33 / −30 %
+([re-measured](2026-12-rebench-0.12.1.md)). The patch files below are kept
 as the record of what was measured; they no longer apply to the tree.
 
 Both patches applied to `e32579d` with `git apply`.
