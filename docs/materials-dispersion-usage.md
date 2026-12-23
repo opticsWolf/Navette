@@ -78,7 +78,7 @@ What holds for every model:
 | `ForouhiBloomerSingle` / `ForouhiBloomerMulti` | `n_inf`, `ib` = `[(Eg, A, B, C)]` | Interband terms only. |
 | `ForouhiBloomerMetal` / `ForouhiBloomerMetal2021` | `n_inf`, `ib`, `fe` = `(A, B, C)` or `A_fe`/`B_fe`/`C_fe` | Adds a free-electron term. |
 | `TaucLorentz` | `Eg`, `osc` = `[(A, E0, C)]`, `epsilon_inf` | Amorphous semiconductors and a-Si; ε₂ analytic, ε₁ by FFT Kramers-Kronig. |
-| `UBF` | `osc` = list of dicts `{Eg, Ec, Eu, A, Gamma, gamma}`, `epsilon_inf` | Unified bending model, same FFT-KK path; `Eu > 0` (β = 1/Eu). |
+| `UBF` | `osc` = list of dicts `{Eg, Ec, Eu, A, Gamma, gamma}`, `epsilon_inf` | Unified bending model; ε₁ by an exact quadrature at the wavelengths asked for. `Eu > 0` (β = 1/Eu), `Eg >= 0`, `gamma` from 0 to 3.9. |
 | `PointWise` | `wavelengths`, `n`, optional `k` | Free-form knots, linear between them, held flat at the ends. |
 | `Spline` | `wavelengths`, `n`, optional `k`, `method` | `pchip` (default), `makima` or `linear`. |
 | `BSplineEps` | `energies` (eV, at least four), `eps2`, `epsilon_inf` | Cubic B-spline in ε₂, zero outside; ε₁ by Kramers-Kronig. |
@@ -353,7 +353,10 @@ that replaces the run's global clamp for films of that material.
   `interpolation_type_k` values other than `"linear"` are refused, and
   `k_data` must hold one value per `n_data` grid point.
 - Cauchy/Sellmeier polynomial coefficients carry µm, not nm.
-- `BSplineEps` needs at least four energies; `UBF` needs `Eu > 0`.
+- `BSplineEps` needs at least four energies; `UBF` needs `Eu > 0`, `Eg >= 0`
+  and `0 <= gamma <= 3.9` (ε₁ does not exist from 4 on). Start a fit of
+  `gamma` well below 3.9: n changes so steeply near it that the fit can end in
+  a poor solution.
 - A negative `k` evaluates here but is refused by every solve door as optical
   gain.
 - Wavelength grids are per-evaluation: nothing memoizes across grids, so a

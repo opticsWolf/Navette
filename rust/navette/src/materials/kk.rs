@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! FFT Kramers–Kronig (Hilbert) transform — shared by Cody-Lorentz,
-//! Tauc-Lorentz, UBF and `BSplineEps`.
+//! Tauc-Lorentz and `BSplineEps`. UBF has its own ([`crate::materials::ubf`]).
 //!
 //! ε₁(E) = ε∞ + (1/π) PV∫ ε₂(E′)/(E′−E) dE′ over the whole axis, with ε₂ odd.
 //! The grid is E = h, 2h, … N·h with h = `GRID_MAX`/`GRID_N`, so the odd
@@ -21,7 +21,8 @@
 //! # Modelling limits, both silent
 //!
 //! * **The grid stops at 80 eV** ([`GRID_MAX`], 15.5 nm). ε₂ above it does
-//!   not contribute to ε₁ (up to 6e-4 for a broad oscillator at 12 eV), and a
+//!   not contribute to ε₁ (up to 6e-4 for a broad oscillator at 12 eV, with
+//!   ε₂ falling as E⁻³; slower tails lose far more), and a
 //!   model queried beyond it gets the 80 eV value: the interpolation clamps.
 //! * **The step is 9.8 meV.** Apart from that cut-off, ε₁ matches the analytic
 //!   Lorentz pair to about 1e-5 of its peak for linewidths of 0.1 eV and more;

@@ -74,12 +74,31 @@ All notable changes to Navette are recorded here. Work items reference
   agrees with independent quadrature to about 1e-4 or better, at the same FFT
   length. The KK grid is E = h, 2h, … 80 eV with h = 80/8192 (`GRID_MIN` was
   0.01).
+- **ε₁ of `UBF` is exact. Results change.** The model's ε₂ falls only as
+  E^(γ−4), so the grid's end at 80 eV cost far more than the 6e-4 documented
+  for other models: up to 3e-2 in ε₁ (6e-3 in n) for fitted films with γ
+  around 2, nearly constant over the visible and infrared. A converged
+  quadrature at the wanted energies replaces the FFT for this model. It agrees
+  with 30-digit references to about 2e-12 of the oscillator's peak, resolves
+  lines and Urbach tails narrower than the old 9.8 meV step, and has no upper
+  energy limit. It is also faster: 15 µs instead of 0.3 ms for one oscillator
+  at 50 wavelengths, 0.36 instead of 0.42 ms for five at 500.
+  `TaucLorentz`, `CodyLorentz` and `BSplineEps` are unchanged.
 - **Convert parameters that were fitted with 0.12.3 or earlier**
   (`convert_kk`). The fit bent them to absorb the error. Parameters from the literature or from other
   software need no change.
 - The parity goldens of the three models moved with the NumPy reference, which
-  had the same errors. New unit tests check the transform against the analytic
-  Lorentz pair.
+  had the same errors. Those of `UBF` now come from an independent quadrature.
+  New unit tests check the transform against the analytic Lorentz pair.
+
+### Changed
+
+- **`UBF` refuses parameters its transform does not exist for.** `gamma` must
+  lie in 0 to 3.9 (ε₁ diverges at 4; the old grid returned a number that
+  depended on where it ended) and `Eg` must not be negative. A fit treats such
+  a trial point like any other the model refuses, and the default upper bound
+  of `gamma` is now 3.9. Do not start `gamma` close to that bound: n changes so
+  steeply there that a fit can end in a poor solution.
 
 ## [0.12.3] - the fit marshaling pass
 
