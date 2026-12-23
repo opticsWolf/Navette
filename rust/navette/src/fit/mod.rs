@@ -69,7 +69,9 @@ pub use strategy::{
 };
 
 use crate::lsq::backends::{LsqBackend, solve_least_squares};
-use crate::lsq::lm::{JacobianMode, JacobianSource, LmConfig, LmTermination, build_jacobian};
+use crate::lsq::lm::{
+    JacobianMode, JacobianSource, LmConfig, LmTermination, REFUSED_RESIDUAL, build_jacobian,
+};
 use model::Target;
 use params::{default_bounds, default_scale, material_bounds};
 
@@ -608,6 +610,16 @@ impl Compiled {
         }
         Ok(())
     }
+
+    /// [`Self::residuals`], with a point the forward model refuses as `m`
+    /// rows of [`REFUSED_RESIDUAL`]; `false` for those.
+    fn residuals_or_refused(&self, u: &[f64], m: usize, out: &mut Vec<f64>) -> bool {
+        let accepted = self.residuals(u, out).is_ok();
+        if !accepted {
+            refuse(m, out);
+        }
+        accepted
+    }
 }
 
 /// The [`DatasetFit`] id of the prior rows, when any parameter has one.
@@ -615,10 +627,6 @@ pub const PRIOR_ID: &str = "prior";
 
 /// The [`DatasetFit`] id of the smoothness rows, when there are any.
 pub const SMOOTH_ID: &str = "smoothness";
-
-/// Every row of a trial point the forward model refuses: large enough
-/// that no step lands there, small enough that χ² stays finite.
-const REFUSED_RESIDUAL: f64 = 1e100;
 
 /// What a running fit tells its [`Watcher`].
 #[derive(Debug, Clone, PartialEq)]
@@ -744,6 +752,12 @@ impl Chi2Fn {
     }
 }
 
+/// `out` as the residual vector of a refused point, `m` rows.
+fn refuse(m: usize, out: &mut Vec<f64>) {
+    out.clear();
+    out.resize(m, REFUSED_RESIDUAL);
+}
+
 fn run(
     problem: &FitProblem,
     solve: bool,
@@ -755,7 +769,8 @@ fn run(
     // there is the caller's error. A trial point the forward model refuses
     // later (a Sellmeier pole moved into the range, say) costs a large
     // residual instead, so the solver rejects that step rather than the
-    // whole fit. The solution and its Jacobian are strict again.
+    // whole fit. The solution is strict again; its Jacobian takes the
+    // slope from the allowed side where a probe is refused.
     let strict = |u: &[f64], out: &mut Vec<f64>| c.residuals(u, out);
     let mut r0 = Vec::new();
     strict(&vec![0.0; n], &mut r0)?;
@@ -763,16 +778,11 @@ fn run(
     let evals_seen = AtomicUsize::new(0);
     let best_seen = Mutex::new(f64::INFINITY);
     let trial = |u: &[f64], out: &mut Vec<f64>| -> Result<(), String> {
-        let refuse = |out: &mut Vec<f64>| {
-            out.clear();
-            out.resize(m0, REFUSED_RESIDUAL);
-        };
         if watch.is_some_and(|(w, _)| w.is_stopped()) {
-            refuse(out);
+            refuse(m0, out);
             return Ok(());
         }
-        if c.residuals(u, out).is_err() {
-            refuse(out);
+        if !c.residuals_or_refused(u, m0, out) {
             return Ok(());
         }
         if let Some((w, stage)) = watch {
@@ -904,7 +914,13 @@ fn run(
         };
         let filled = match filled {
             Ok(Some(_)) => Ok(()),
-            Ok(None) => build_jacobian(&residuals, &u, &mut jac).map(|_| ()),
+            Ok(None) => {
+                let marked = |u: &[f64], out: &mut Vec<f64>| {
+                    c.residuals_or_refused(u, m, out);
+                    Ok(())
+                };
+                build_jacobian(&marked, &u, &mut jac).map(|_| ())
+            }
             Err(e) => Err(e),
         };
         match filled.and_then(|_| stats::inverse_normal_matrix(&jac, m, n)) {
