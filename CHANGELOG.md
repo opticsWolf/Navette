@@ -57,6 +57,14 @@ All notable changes to Navette are recorded here. Work items reference
 
 ### Fixed
 
+- **Fits no longer get stuck on a value the engine refuses to go beyond.** A
+  slope is measured by moving a parameter a little both ways. When one of the
+  two was refused, for example a negative `bandwidth` or an angle above 90
+  degrees, the parameter froze there and the fit still reported that it had
+  converged. The slope now comes from the allowed side alone. Standard errors
+  are also available at such a value; before, the whole covariance was missing.
+  Both `jacobian` modes have the fix. Fits in which nothing is refused keep
+  their results bit for bit.
 - **ε₁ of the Kramers-Kronig models (issue #8). Results change.**
   `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`, alone or nested in an
   EMA or `Roughness` spec, returned an n that was off by typically 3e-3 to
