@@ -44,9 +44,16 @@ All notable changes to Navette are recorded here. Work items reference
   takes less than 4 ms in total.
 - **The 0.12.1 speed-ups were measured again**, this time with the raw data
   kept. The `[0.12.1]` table and the README rows carry the new values; most
-  changed by 2 points or less, the largest by 6. One case is slower in 0.12.1
+  changed by 2 points or less, the largest by 6. One case was slower in 0.12.1
   than in 0.12.0: `simulate` with 24 films on 61 wavelengths x 5 angles at 16
-  threads, by 27 % (67 to 85 µs). See `docs/perf/2026-12-rebench-0.12.1.md`.
+  threads, by 27 % (67 to 85 µs). The next entry fixes it. See
+  `docs/perf/2026-12-rebench-0.12.1.md`.
+- **`simulate` on small grids is faster with several threads.** Between 2 048
+  and 32 768 point-layers, the calling thread now computes while the thread
+  pool wakes up instead of waiting for it. On the case above, 16 threads take
+  62 µs instead of 88; at normal incidence only (24 films, 301 wavelengths), 32
+  threads take 64 µs instead of 131. Results are the same bit for bit. Larger
+  grids, thickness refinement and CPUs without AVX2 do not change.
 
 ### Fixed
 

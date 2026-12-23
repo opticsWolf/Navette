@@ -1568,7 +1568,7 @@ report, and no risk of citing a stale copy.
    re-run, time `simulate` directly; `eval` is dominated by assembly and
    cannot see a 1 µs change (§5.9).
 3. *(Measured 2026-12-23: `ext_small` is fixed; `wl_61` is 27 % slower than
-   0.12.0 at 16 T, and that regression is open.)*
+   0.12.0 at 16 T in 0.12.1, fixed for 0.13.0.)*
    **`ext_small` and `wl_61` at 16/32 T.** The 2048 cut-off is documented to
    fix `ext_small`; nothing in the data shows its effect on `wl_61`, whose
    16 T cell regressed by 20.6 % under unguarded B2. Worth one measurement.
