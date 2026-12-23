@@ -154,7 +154,11 @@ binding). On a newer toolchain these pins can be relaxed.
   Bruggeman, Maxwell-Garnett, Looyenga, Mori–Tanaka (with `model_args`), and the
   roughness subclass.
 * **UBF Cody–Lorentz** (`ubf.rs`, binding `ubf_nk`, `UBF_Cody_Lorentz.py`) — the
-  Monolog-Lorentz ε₂ generator reusing the shared `kk::kk_fft` and `kk::interp`.
+  Monolog-Lorentz ε₂ generator. Ported with the shared `kk::kk_fft`; since 0.13
+  ε₁ is a pole-corrected trapezoid rule on a sinh grid, evaluated at the wanted
+  energies only. ε₂ falls as E^(γ−4), too slowly for a grid that ends at 80 eV.
+  The derivation is in the module header; the golden files come from an
+  independent quadrature (`validation/parity/materials/ubf_reference.py`).
 * **Tauc–Lorentz** (`tauc_lorentz.rs`, binding `tauc_lorentz_nk`,
   `tauclorentz.py` → `TaucLorentz`) — added on top of the original library at
   request. Standard Jellison–Modine ε₂ (shared gap `Eg`, oscillators (A, E0, C))

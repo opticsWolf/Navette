@@ -249,7 +249,8 @@ numbers (`material[M].*`) and the thickness in one `FitProblem`.
 
 Up to 0.12.3, `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps` returned
 a slightly wrong n (issue #8). Parameters fitted with those versions
-absorbed the error. `convert_kk` converts one spec and
+absorbed the error. For `UBF` that includes the part of ε₂ above 80 eV,
+which the old transform dropped. `convert_kk` converts one spec and
 `convert_kk_document` a saved program or materials file. You choose the
 mode, because the parameters do not show where they came from:
 
