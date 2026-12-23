@@ -933,8 +933,84 @@ fn neg(v: &[f64]) -> Vec<f64> {
     v.iter().map(|&x| -x).collect()
 }
 
-/// Central-difference Jacobian, columns in parallel.
-/// Returns the number of residual evaluations performed (2·n).
+/// Every row of a trial point its problem refuses to evaluate: large enough
+/// that no step lands there, small enough that χ² stays finite.
+pub(crate) const REFUSED_RESIDUAL: f64 = 1e100;
+
+/// `r` is the residual vector of a refused point.
+fn is_refused(r: &[f64]) -> bool {
+    !r.is_empty() && r.iter().all(|&v| v == REFUSED_RESIDUAL)
+}
+
+/// Column `j` of the finite-difference Jacobian at `x`, and the residual
+/// evaluations it took.
+///
+/// Central differences, unless one of the two probes is a refused point
+/// ([`REFUSED_RESIDUAL`] in every row). The slope then comes from the other
+/// side alone: second order from `x`, `h` and `2h`, or first order when `2h`
+/// is refused too. With both sides refused the column is zero. An `Err` from
+/// `residuals` is still an error.
+pub(crate) fn difference_column<F>(
+    residuals: &F,
+    x: &[f64],
+    j: usize,
+) -> Result<(Vec<f64>, usize), String>
+where
+    F: Fn(&[f64], &mut Vec<f64>) -> Result<(), String>,
+{
+    let h = f64::EPSILON.cbrt() * x[j].abs().max(1.0);
+    let at = |step: f64| -> Result<Vec<f64>, String> {
+        let mut xs = x.to_vec();
+        xs[j] += step;
+        let mut r = Vec::new();
+        residuals(&xs, &mut r)?;
+        Ok(r)
+    };
+    let same_length = |a: &[f64], b: &[f64]| {
+        if a.len() == b.len() {
+            Ok(())
+        } else {
+            Err("levenberg_marquardt: inconsistent residual length".to_string())
+        }
+    };
+    let rp = at(h)?;
+    let rm = at(-h)?;
+    same_length(&rp, &rm)?;
+    let inv2h = 1.0 / (2.0 * h);
+    let (near, side) = match (is_refused(&rp), is_refused(&rm)) {
+        (false, false) => {
+            let col = rp.iter().zip(&rm).map(|(p, m)| (p - m) * inv2h).collect();
+            return Ok((col, 2));
+        }
+        (true, true) => return Ok((vec![0.0; rp.len()], 2)),
+        (false, true) => (rp, 1.0),
+        (true, false) => (rm, -1.0),
+    };
+    let r0 = at(0.0)?;
+    same_length(&near, &r0)?;
+    if is_refused(&r0) {
+        return Ok((vec![0.0; r0.len()], 3));
+    }
+    let far = at(side * 2.0 * h)?;
+    same_length(&near, &far)?;
+    let col = if is_refused(&far) {
+        let inv = side / h;
+        near.iter().zip(&r0).map(|(n, z)| (n - z) * inv).collect()
+    } else {
+        // −3r(0) + 4r(h) − r(2h), as differences from r(0).
+        let inv = side * inv2h;
+        near.iter()
+            .zip(&r0)
+            .zip(&far)
+            .map(|((n, z), f)| (4.0 * (n - z) - (f - z)) * inv)
+            .collect()
+    };
+    Ok((col, 4))
+}
+
+/// Finite-difference Jacobian, columns in parallel, each by
+/// [`difference_column`]. Returns the number of residual evaluations
+/// performed: 2·n, plus two for each column with one refused probe.
 pub(crate) fn build_jacobian<F>(
     residuals: &F,
     x: &[f64],
@@ -944,60 +1020,37 @@ where
     F: Fn(&[f64], &mut Vec<f64>) -> Result<(), String> + Sync,
 {
     let n = x.len();
-    let cube_root_eps = f64::EPSILON.cbrt();
 
-    // Probe column 0 first (serially) to learn m and size the buffer.
-    let h0 = cube_root_eps * x[0].abs().max(1.0);
-    let mut xp = x.to_vec();
-    let mut xm = x.to_vec();
-    xp[0] += h0;
-    xm[0] -= h0;
-
-    let mut rp = Vec::new();
-    let mut rm = Vec::new();
-    residuals(&xp, &mut rp)?;
-    residuals(&xm, &mut rm)?;
-    if rp.len() != rm.len() {
-        return Err("levenberg_marquardt: inconsistent residual length".into());
-    }
-    let m = rp.len();
+    // Column 0 first (serially) to learn m and size the buffer.
+    let (first, mut evals) = difference_column(residuals, x, 0)?;
+    let m = first.len();
     if jac.len() != m * n {
         jac.resize(m * n, 0.0);
     }
-    let inv2h = 1.0 / (2.0 * h0);
     for i in 0..m {
-        jac[i * n] = (rp[i] - rm[i]) * inv2h;
+        jac[i * n] = first[i];
     }
 
     // Remaining columns in parallel; each task owns its buffers.
     let cols: Vec<usize> = (1..n).collect();
-    let results: Result<Vec<(usize, Vec<f64>)>, String> = cols
+    let results: Result<Vec<(usize, Vec<f64>, usize)>, String> = cols
         .into_par_iter()
         .map(|j| {
-            let hj = cube_root_eps * x[j].abs().max(1.0);
-            let mut xp = x.to_vec();
-            let mut xm = x.to_vec();
-            xp[j] += hj;
-            xm[j] -= hj;
-            let mut rp = Vec::new();
-            let mut rm = Vec::new();
-            residuals(&xp, &mut rp)?;
-            residuals(&xm, &mut rm)?;
-            if rp.len() != m || rm.len() != m {
+            let (col, took) = difference_column(residuals, x, j)?;
+            if col.len() != m {
                 return Err("levenberg_marquardt: inconsistent residual length".into());
             }
-            let inv2h = 1.0 / (2.0 * hj);
-            let col: Vec<f64> = (0..m).map(|i| (rp[i] - rm[i]) * inv2h).collect();
-            Ok((j, col))
+            Ok((j, col, took))
         })
         .collect();
 
-    for (j, col) in results? {
+    for (j, col, took) in results? {
+        evals += took;
         for i in 0..m {
             jac[i * n + j] = col[i];
         }
     }
-    Ok(2 * n)
+    Ok(evals)
 }
 
 /// Symmetric positive-definite solve via Cholesky with a fallback to
@@ -1750,6 +1803,87 @@ mod tests {
             .expect("run");
         assert_eq!(res.termination, LmTermination::Gradient);
         assert!(res.gain_ratio.is_nan(), "gain_ratio = {}", res.gain_ratio);
+    }
+
+    /// Two smooth rows, refused where `x[0]` leaves `lo..=hi`.
+    fn walled(lo: f64, hi: f64) -> impl Fn(&[f64], &mut Vec<f64>) -> Result<(), String> + Sync {
+        move |x: &[f64], out: &mut Vec<f64>| {
+            out.clear();
+            if x[0] < lo || x[0] > hi {
+                out.resize(2, REFUSED_RESIDUAL);
+            } else {
+                out.push(x[0].exp() + x[1]);
+                out.push((2.0 * x[0]).sin() * x[1]);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_refused_probe_takes_the_slope_from_the_other_side() {
+        let x = [0.3, 1.7];
+        let exact = [0.3f64.exp(), 1.0, 2.0 * 0.6f64.cos() * 1.7, 0.6f64.sin()];
+        let h = f64::EPSILON.cbrt();
+        // (lo, hi, evaluations, error allowed on column 0)
+        for (lo, hi, evals, tol) in [
+            (0.3, 9.0, 6, 1e-9),
+            (-9.0, 0.3, 6, 1e-9),
+            // Only one step is free on the allowed side: first order.
+            (0.3, 0.3 + 1.5 * h, 6, 5e-5),
+            (0.3 - 1.5 * h, 0.3, 6, 5e-5),
+        ] {
+            let mut jac = Vec::new();
+            let took = build_jacobian(&walled(lo, hi), &x, &mut jac).unwrap();
+            assert_eq!(took, evals);
+            for (k, (a, b)) in jac.iter().zip(&exact).enumerate() {
+                let tol = if k % 2 == 0 { tol } else { 1e-9 };
+                assert!((a - b).abs() < tol, "[{lo}, {hi}] entry {k}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_parameter_refused_on_both_sides_has_a_zero_column() {
+        let mut jac = Vec::new();
+        let took = build_jacobian(&walled(0.3, 0.3), &[0.3, 1.7], &mut jac).unwrap();
+        assert_eq!(took, 4);
+        assert_eq!((jac[0], jac[2]), (0.0, 0.0));
+        assert!((jac[1] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn without_a_refusal_the_differences_are_central() {
+        let f = walled(-9.0, 9.0);
+        let x = [0.3, 1.7];
+        let mut jac = Vec::new();
+        assert_eq!(build_jacobian(&f, &x, &mut jac).unwrap(), 4);
+        for j in 0..2 {
+            let h = f64::EPSILON.cbrt() * x[j].abs().max(1.0);
+            let (mut xp, mut xm) = (x, x);
+            xp[j] += h;
+            xm[j] -= h;
+            let (mut rp, mut rm) = (Vec::new(), Vec::new());
+            f(&xp, &mut rp).unwrap();
+            f(&xm, &mut rm).unwrap();
+            for i in 0..2 {
+                let want = (rp[i] - rm[i]) * (1.0 / (2.0 * h));
+                assert_eq!(jac[i * 2 + j].to_bits(), want.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_from_the_residuals_still_stops_the_jacobian() {
+        let f = |x: &[f64], out: &mut Vec<f64>| {
+            if x[0] < 0.0 {
+                return Err("below zero".to_string());
+            }
+            out.clear();
+            out.push(x[0]);
+            Ok(())
+        };
+        let e = build_jacobian(&f, &[0.0], &mut Vec::new()).unwrap_err();
+        assert_eq!(e, "below zero");
     }
 
     #[test]
