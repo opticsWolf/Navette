@@ -354,7 +354,9 @@ that replaces the run's global clamp for films of that material.
   `k_data` must hold one value per `n_data` grid point.
 - Cauchy/Sellmeier polynomial coefficients carry µm, not nm.
 - `BSplineEps` needs at least four energies; `UBF` needs `Eu > 0`, `Eg >= 0`
-  and `0 <= gamma <= 3.9` (ε₁ does not exist from 4 on).
+  and `0 <= gamma <= 3.9` (ε₁ does not exist from 4 on). Start a fit of
+  `gamma` well below 3.9: n changes so steeply near it that the fit can end in
+  a poor solution.
 - A negative `k` evaluates here but is refused by every solve door as optical
   gain.
 - Wavelength grids are per-evaluation: nothing memoizes across grids, so a

@@ -36,7 +36,7 @@
 //! so three shifted grids are built and each energy uses the one whose nodes
 //! are farthest: two poles can spoil at most two of three.
 
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use num_complex::Complex64;
 use rayon::prelude::*;
 use std::f64::consts::PI;
@@ -54,6 +54,25 @@ const TAIL_TOL: f64 = 1e-16;
 const SHIFTS: [f64; 3] = [0.0, 1.0 / 3.0, 2.0 / 3.0];
 /// Largest exponent γ. The transform diverges at 4, where ε₂ stops falling.
 pub const GAMMA_MAX: f64 = 3.9;
+/// How far Eg and γ may lie outside their limits and still count as on them:
+/// a fit that ends at a bound lands there only to rounding.
+const LIMIT_SLACK: f64 = 1e-12;
+
+/// `osc` with Eg and γ that miss a limit by rounding put on it.
+fn on_limits(osc: ArrayView2<f64>) -> Array2<f64> {
+    let snap = |v: &mut f64, limit: f64| {
+        if (*v - limit).abs() <= LIMIT_SLACK {
+            *v = limit;
+        }
+    };
+    let mut osc = osc.to_owned();
+    for mut row in osc.rows_mut() {
+        snap(&mut row[0], 0.0);
+        snap(&mut row[5], 0.0);
+        snap(&mut row[5], GAMMA_MAX);
+    }
+    osc
+}
 
 /// Band term [ln(1 + e^x)]^γ with overflow/underflow guards.
 #[inline]
@@ -228,7 +247,15 @@ impl Oscillator {
         if c == 0.0 {
             return Ok(None);
         }
-        let (ec, g, eu) = (ec.abs(), g.abs(), 1.0 / beta);
+        let (ec, g) = (ec.abs(), g.abs());
+        // At γ = 0 neither Eg nor Eu has any effect. Fixed values keep them out
+        // of the grid too: its rounding would look like a slope to a fit.
+        let (eg, beta) = if y == 0.0 {
+            (0.0, 1.0 / ec)
+        } else {
+            (eg, beta)
+        };
+        let eu = 1.0 / beta;
         let roots = Self::roots(ec, g);
         let root_sq = [roots[0] * roots[0], roots[1] * roots[1]];
         let residue = [
@@ -399,6 +426,8 @@ pub fn ubf_nk(
             wavelength_nm[i]
         ));
     }
+    let osc = on_limits(osc);
+    let osc = osc.view();
     let e_min = target.iter().cloned().fold(f64::INFINITY, f64::min);
     let mut prepared = Vec::with_capacity(osc.nrows());
     for (i, row) in osc.rows().into_iter().enumerate() {
@@ -420,7 +449,6 @@ pub fn ubf_nk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
 
     /// ε₁ − ε∞ of one oscillator (Eg, Ec, Eu, A, Γ, γ).
     fn eps1(p: [f64; 6], e: f64) -> f64 {
@@ -476,6 +504,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// At γ = 0 the band term is 1, so Eg and Eu must not move a single bit:
+    /// a fit would take the difference for a slope and run after it.
+    #[test]
+    fn gamma_zero_does_not_depend_on_the_gap() {
+        for e in [0.3, 2.9, 11.0] {
+            let want = eps1([2.0, 4.0, 0.15, 10.0, 1.5, 0.0], e);
+            for (eg, eu) in [(2.0 + 1e-7, 0.15), (0.0, 0.15), (7.0, 0.15), (2.0, 0.4)] {
+                let got = eps1([eg, 4.0, eu, 10.0, 1.5, 0.0], e);
+                assert_eq!(got.to_bits(), want.to_bits(), "Eg={eg} Eu={eu} E={e}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_missed_by_rounding_counts_as_the_limit() {
+        let wl = Array1::from(vec![300.0, 500.0]);
+        let ask = |eg: f64, y: f64| {
+            let osc = Array2::from_shape_vec((1, 6), vec![eg, 4.0, 10.0, 1.0, 1.0, y]).unwrap();
+            ubf_nk(wl.view(), osc.view(), 1.0)
+        };
+        for (off, on) in [
+            ((-1e-16, 1.0), (0.0, 1.0)),
+            ((3.0, -1e-16), (3.0, 0.0)),
+            ((3.0, GAMMA_MAX + 4e-15), (3.0, GAMMA_MAX)),
+        ] {
+            assert_eq!(ask(off.0, off.1).unwrap(), ask(on.0, on.1).unwrap());
+        }
+        assert!(ask(-1e-9, 1.0).is_err() && ask(3.0, GAMMA_MAX + 1e-9).is_err());
     }
 
     /// The roots of D meet at Γ = 2Ec; nothing may happen to ε₁ there.

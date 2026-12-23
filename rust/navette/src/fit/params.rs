@@ -578,6 +578,8 @@ pub(crate) fn material_bounds(model: &str, leaf: &str) -> (f64, f64) {
         "n" if matches!(model, "Konstant" | "PointWise" | "Spline") => POS,
         // Free-form models: per knot, k and the ε₂ coefficients.
         "eps2" if model == "BSplineEps" => NONNEG,
+        // The transform diverges at 4.
+        "gamma" if model == "UBF" => (0.0, crate::materials::ubf::GAMMA_MAX),
         "k" | "k_factor" | "alpha0" | "Eg" | "Et" | "omega_p" | "wp" | "gamma" | "gamma_drude"
         | "B1" | "B2" | "B3" | "C1" | "C2" | "C3" => NONNEG,
         // UBF oscillators are dicts, so their entries arrive by name.
@@ -607,6 +609,8 @@ mod tests {
         assert_eq!(material_bounds("PowerLaw", "alpha"), (-1.0, 1.0));
         assert_eq!(material_bounds("TaucLorentz", "osc"), pos);
         assert_eq!(material_bounds("UBF", "Gamma"), pos);
+        assert_eq!(material_bounds("UBF", "gamma"), (0.0, 3.9));
+        assert_eq!(material_bounds("Drude", "gamma"), (0.0, f64::INFINITY));
         assert_eq!(material_bounds("Cauchy", "A"), pos);
         assert_eq!(material_bounds("Sellmeier", "C3"), (0.0, f64::INFINITY));
         assert_eq!(material_bounds("Spline", "n"), pos);

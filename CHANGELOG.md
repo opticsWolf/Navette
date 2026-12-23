@@ -96,7 +96,9 @@ All notable changes to Navette are recorded here. Work items reference
 - **`UBF` refuses parameters its transform does not exist for.** `gamma` must
   lie in 0 to 3.9 (ε₁ diverges at 4; the old grid returned a number that
   depended on where it ended) and `Eg` must not be negative. A fit treats such
-  a trial point like any other the model refuses.
+  a trial point like any other the model refuses, and the default upper bound
+  of `gamma` is now 3.9. Do not start `gamma` close to that bound: n changes so
+  steeply there that a fit can end in a poor solution.
 
 ## [0.12.3] - the fit marshaling pass
 
