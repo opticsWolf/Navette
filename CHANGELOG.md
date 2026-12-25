@@ -40,6 +40,12 @@ same results as before.
   (PR #16).
 - The release publishes to crates.io only after all wheels are built.
 
+### Documentation
+
+- The README and `docs/materials-dispersion-usage.md` describe the shared
+  `Table` grid, say that `Sellmeier` needs all six values (unused ones 0), and
+  warn against building on Windows with Rust 1.101.0.
+
 ## [0.13.0] - corrected Kramers-Kronig models
 
 **Results change** for `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`:
