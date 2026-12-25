@@ -158,7 +158,7 @@ fn xyz_stem(name: &str) -> Option<(char, String)> {
         .collect();
     let mut chars = norm.chars();
     let axis = chars.next()?;
-    if !matches!(axis, 'x' | 'y' | 'z') {
+    if !matches!(axis, 'x'..='z') {
         return None;
     }
     Some((axis, chars.collect()))
