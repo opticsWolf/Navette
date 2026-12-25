@@ -403,11 +403,13 @@ fn table_nk<'py>(
     k_vals: Option<PyReadonlyArray1<'py, f64>>,
     n_factor: f64,
     k_factor: f64,
-) -> Bound<'py, PyArray1<Complex64>> {
+) -> PyResult<Bound<'py, PyArray1<Complex64>>> {
     let wl = owned1(wavelength_nm);
     let g = owned1(grid_wl);
     let n = owned1(n_vals);
     let k = k_vals.map(owned1);
+    core::table::table_shape_check(g.len(), n.len(), k.as_ref().map(|k| k.len()))
+        .map_err(PyValueError::new_err)?;
     let out = py.detach(move || {
         core::table::table_nk(
             wl.view(),
@@ -418,7 +420,7 @@ fn table_nk<'py>(
             k_factor,
         )
     });
-    to_py(py, out)
+    Ok(to_py(py, out))
 }
 
 fn value_error<'py>(

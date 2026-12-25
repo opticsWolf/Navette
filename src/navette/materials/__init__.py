@@ -98,7 +98,8 @@ class MaterialSpec:
   - UBF ``osc``: dicts ``{Eg, Ec, Eu, A, Gamma, gamma}``
   - Forouhi-Bloomer ``ib``: ``(Eg, A, B, C)``; metal ``fe``: ``(A, B, C)``
   - EMA composites nest specs: ``host`` / ``inclusion`` are :class:`MaterialSpec`
-  - Table: ``n_data`` / ``k_data`` as ``(wavelengths, values)`` pairs
+  - Table: ``n_data`` / ``k_data`` as ``(wavelengths, values)`` pairs on the
+    same wavelengths
     (linear interpolation; resample exotic tables offline)
   - Free-form (fit parameters per knot, ``material[X].n[3]``):
     PointWise ``wavelengths``, ``n``, ``k`` (linear, held at the ends);
@@ -188,7 +189,12 @@ def evaluate(
     k_data = p.get("k_data")
     kv = None
     if k_data is not None:
-      _, kv = (np.asarray(a, dtype=np.float64) for a in k_data)
+      kw, kv = (np.asarray(a, dtype=np.float64) for a in k_data)
+      if kw.shape != gw.shape or not np.allclose(kw, gw, rtol=1e-6, atol=0.0):
+        raise ValueError(
+          "Table k_data must use the same wavelengths as n_data; "
+          "resample one of them first"
+        )
       kv = np.ascontiguousarray(kv)
     for key in ("interpolation_type_n", "interpolation_type_k"):
       if key in p and p[key] != "linear":

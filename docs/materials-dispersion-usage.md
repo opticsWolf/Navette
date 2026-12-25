@@ -66,7 +66,7 @@ What holds for every model:
 | Model | Params | Notes |
 |---|---|---|
 | `Konstant` | `n`, optional `k` (default 0) | Flat index; a stand-in ambient or substrate. |
-| `Table` | `n_data` = `(wavelengths, values)`, optional `k_data`, `n_factor`, `k_factor` | Measured nk. Interpolation is **linear only**; `k_data` needs **one value per `n_data` grid point** (they are paired positionally). |
+| `Table` | `n_data` = `(wavelengths, values)`, optional `k_data`, `n_factor`, `k_factor` | Measured nk. Interpolation is **linear only**; `k_data` must use **the same wavelengths as `n_data`**; anything else raises `ValueError`. |
 | `Cauchy` | `A`, `B`, `C` | `n = A + B/λ² + C/λ⁴` with λ in µm. k = 0. |
 | `CauchyUrbach` | `A`, `B`, `C`, `alpha0` (1/cm), `Eu` (eV), `lambda_g` (nm) | Cauchy `n` with an Urbach tail for energies below the gap (λ > `lambda_g`). |
 | `Sellmeier` | `B1`…`B3`, `C1`…`C3` | Up to three terms; `C` in µm², λ in µm. k = 0. |
@@ -351,7 +351,7 @@ that replaces the run's global clamp for films of that material.
 
 - `Table` interpolation is linear-only; `interpolation_type_n` /
   `interpolation_type_k` values other than `"linear"` are refused, and
-  `k_data` must hold one value per `n_data` grid point.
+  `k_data` must use the same wavelengths as `n_data`.
 - Cauchy/Sellmeier polynomial coefficients carry µm, not nm.
 - `BSplineEps` needs at least four energies; `UBF` needs `Eu > 0`, `Eg >= 0`
   and `0 <= gamma <= 3.9` (ε₁ does not exist from 4 on). Start a fit of
