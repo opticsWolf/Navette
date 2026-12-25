@@ -157,7 +157,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: rustc 1.101.0 crashes on Windows while compiling the `numpy`
+      # crate in release mode (panic in rustc_codegen_ssa). Go back to @stable
+      # once a fixed release is out. The other jobs stay on stable.
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
 
       # The maturin PEP 517 backend builds release; `maturin develop` without
