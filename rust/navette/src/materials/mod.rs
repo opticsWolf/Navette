@@ -114,6 +114,9 @@ impl MixRule {
 
 /// A material model. Arms delegate to the free-function kernels; composite
 /// arms (added in phase 3/4) evaluate their children then mix.
+///
+/// [`Dispersion::nk`] cannot fail, so the `eu` of the Urbach arms is not checked:
+/// run [`common::urbach_energy_check`] on user input first.
 #[derive(Clone, Debug)]
 pub enum Model {
     /// Cauchy polynomial; `a, b, c` with λ in µm (`n = A + B/λ² + C/λ⁴`), k = 0.

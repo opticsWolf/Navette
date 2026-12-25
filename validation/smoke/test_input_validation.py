@@ -519,6 +519,34 @@ def test_the_native_solver_is_still_permissive():
 
 
 # --------------------------------------------------------------------------
+# Urbach tails: Eu is a width
+# --------------------------------------------------------------------------
+
+_URBACH = {
+    "CauchyUrbach": dict(A=1.5, B=0.01, C=0.0, alpha0=1e3, lambda_g=400.0),
+    "SellmeierUrbach": dict(B1=1.4, C1=0.01, B2=0.6, C2=0.02, B3=0.0, C3=0.0,
+                            alpha0=1e3, lambda_g=400.0),
+    "CodyLorentz": dict(Eg=1.64, Et=1.8, osc=[[3.4, 60.0, 2.4, 1.0]]),
+}
+
+
+@pytest.mark.parametrize("model", _URBACH)
+def test_a_negative_urbach_energy_is_refused(model):
+    """It made the tail grow below the gap: k = 519 at 900 nm for a-Si."""
+    from navette.materials import MaterialSpec, evaluate
+
+    def k(eu):
+        spec = MaterialSpec(model, dict(_URBACH[model], Eu=eu))
+        return evaluate(spec, np.array([900.0, 1200.0])).imag
+
+    for eu in (-0.1, -0.0, np.nan):
+        with pytest.raises(ValueError, match="Eu must be >= 0"):
+            k(eu)
+    assert np.all(k(0.0) == 0.0)
+    assert k(0.05)[0] > k(0.05)[1] > 0.0
+
+
+# --------------------------------------------------------------------------
 # Table materials: n and k share one grid
 # --------------------------------------------------------------------------
 

@@ -71,11 +71,12 @@ fn cauchy_urbach_nk<'py>(
     alpha0: f64,
     eu: f64,
     lambda_g: f64,
-) -> Bound<'py, PyArray1<Complex64>> {
+) -> PyResult<Bound<'py, PyArray1<Complex64>>> {
+    core::common::urbach_energy_check(eu).map_err(PyValueError::new_err)?;
     let wl = owned1(wavelength_nm);
     let out =
         py.detach(move || core::cauchy::cauchy_urbach_nk(wl.view(), a, b, c, alpha0, eu, lambda_g));
-    to_py(py, out)
+    Ok(to_py(py, out))
 }
 
 /// Up-to-three-term Sellmeier n (B3 = 0 drops the third term), k = 0.
@@ -121,6 +122,7 @@ fn sellmeier_urbach_nk<'py>(
     eu: f64,
     lambda_g: f64,
 ) -> PyResult<Bound<'py, PyArray1<Complex64>>> {
+    core::common::urbach_energy_check(eu).map_err(PyValueError::new_err)?;
     let wl = owned1(wavelength_nm);
     let out = py
         .detach(move || {

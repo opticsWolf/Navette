@@ -24,6 +24,10 @@ pub fn cauchy_nk(wavelength_nm: ArrayView1<f64>, a: f64, b: f64, c: f64) -> Arra
 }
 
 /// Cauchy dispersion with an Urbach absorption tail on k.
+///
+/// `eu` is not checked here: a negative value gives a tail that grows below the
+/// gap. Run [`urbach_energy_check`](crate::materials::common::urbach_energy_check)
+/// on user input first.
 #[allow(clippy::too_many_arguments)]
 pub fn cauchy_urbach_nk(
     wavelength_nm: ArrayView1<f64>,
