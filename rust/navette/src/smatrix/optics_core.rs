@@ -17,7 +17,7 @@ use num_complex::ComplexFloat;
 use crate::smatrix::angle::Radians;
 
 /// √3 (roughness/field-profile closed forms).
-pub const SQRT3: f64 = 1.73205080757;
+pub const SQRT3: f64 = 1.732_050_807_568_877_2;
 /// Denominator regularization floor shared by the field-amplitude star product.
 pub const LOG_MIN: f64 = 1e-100;
 /// `LOG_MIN²`: the guards below compare `|z|² < LOG_MIN²` rather than
@@ -679,6 +679,11 @@ pub(crate) fn grad_nonuniform_adjoint(c: &[f64], x: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqrt3_has_full_precision() {
+        assert_eq!(SQRT3, 3.0_f64.sqrt());
+    }
 
     #[test]
     fn lossless_fast_paths_preserve_signed_zero_and_sqrt_overflow() {
