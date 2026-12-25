@@ -10,7 +10,11 @@
 
 **Navette** is a high-performance, physically rigorous 1D optical engine designed for the simulation of light propagation in stratified media. Built on a modern **Scattering Matrix (S-matrix)** architecture, it offers a numerically stable and vectorized alternative to traditional Transfer Matrix Methods (TMM).
 
-> **Upgrading to 0.13.1.** A `Table` material whose `k_data` uses other
+> **Upgrading to 0.13.2.** `CauchyUrbach`, `SellmeierUrbach` and
+> `CodyLorentz` refuse a negative `Eu`, also when loaded from a file; it gave
+> a wrong k before.
+
+> **Upgrading from 0.13.0 or earlier.** A `Table` material whose `k_data` uses other
 > wavelengths than its `n_data` now raises an error, also when it is loaded
 > from a file. Earlier versions ignored the `k_data` wavelengths and could
 > return wrong k values. Resample one table onto the other's wavelengths; see
@@ -460,7 +464,7 @@ wheels are built with a pinned Rust version, the same as the `python` job in
 `ci.yml`; change the two together.
 
 ```powershell
-maturin build --release   # -> target/wheels/navette-0.13.1-*.whl (single wheel, all engines)
+maturin build --release   # -> target/wheels/navette-0.13.2-*.whl (single wheel, all engines)
 ```
 
 There is a seventh site the gate does not see: the wheel filename in the

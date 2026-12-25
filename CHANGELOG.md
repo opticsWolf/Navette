@@ -5,6 +5,34 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.13.2] - `Eu` checks for Urbach tails
+
+**Before you upgrade:** `CauchyUrbach`, `SellmeierUrbach` and `CodyLorentz` with
+a negative `Eu` now raise an error, also when they come from a saved file.
+Results for `Eu >= 0` are the same as before.
+
+### Fixed
+
+- **A negative `Eu` is refused** in `CauchyUrbach`, `SellmeierUrbach` and
+  `CodyLorentz`. The Urbach tail then grew below the gap instead of fading, and
+  k was wrong without a message. NaN and `-0.0` are refused as well; `Eu = 0`
+  still means no tail (PR #18).
+- **`CodyLorentz` fits no longer crash when `Eu` reaches 0.** They ended in a
+  `PanicException`, which `except Exception` does not catch, and this could
+  happen with the default bounds. Fits now treat such a trial point as refused
+  and go on (PR #18).
+- **`UBF` with `Eu = 0` raises the intended `ValueError`** in Python's
+  `evaluate`, not a `ZeroDivisionError` (PR #17).
+
+### Known limits
+
+- **Rust callers of `cauchy_urbach_nk`, `sellmeier_urbach_nk` and the matching
+  `Model` variants** must run the new `materials::common::urbach_energy_check`
+  themselves. Returning a `Result` there would break callers and is deferred to
+  the next breaking release (`docs/plans/deferred_breaking_changes.md`).
+- A least-squares fit that starts with `Eu` at or very near 0 can stay there,
+  as before. Start at a realistic value such as 0.05.
+
 ## [0.13.1] - stricter `Table` input
 
 **Before you upgrade:** a `Table` material whose `k_data` uses other
