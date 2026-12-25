@@ -5,6 +5,41 @@ All notable changes to Navette are recorded here. Work items reference
 `docs/implementation_plan.md` (Fx.y), and `docs/implementation_plan_pd.md`
 (PD1–PD4).
 
+## [0.13.1] - stricter `Table` input
+
+**Before you upgrade:** a `Table` material whose `k_data` uses other
+wavelengths than its `n_data` now raises an error, also when it comes from a
+saved file. Until now such a table either gave **wrong k values without any
+message** (same number of points) or failed with a panic (different number).
+Resample one of the two tables onto the other's wavelengths, and check results
+that were computed with a table like that. Tables with one shared grid give the
+same results as before.
+
+### Fixed
+
+- **`Table` ignored the wavelengths of `k_data`** and read k on the `n_data`
+  grid. Other wavelengths are now refused, in Python and in Rust. Differences
+  up to 1e-6 (relative) are accepted, so a grid that went through `float32`
+  still works (PR #14).
+- **Malformed tables raise `ValueError`** instead of a `PanicException`, which
+  `except Exception` does not catch: tables with a single point, and `n` or `k`
+  values that do not match the number of wavelengths. In Rust,
+  `materials::table::table_shape_check` runs the same test; `table_nk` itself
+  still panics on wrong lengths (PR #14).
+- **The bundled example `config/excample_materials.yaml` works.** Its SiO2
+  table had two k points for five n points and asked for spline interpolation,
+  and its Ta2O5 entry lacked `B3` and `C3`.
+- **The constant √3 has full double precision.** It was off by 6.5e-13
+  (relative) and is used only by roughness type 1. R and T of a two-film test
+  stack move by at most 1.7e-14 (PR #15).
+
+### Build
+
+- The Windows CI build and the release wheels are pinned to Rust 1.100.1,
+  because Rust 1.101.0 crashes on Windows while compiling a dependency
+  (PR #16).
+- The release publishes to crates.io only after all wheels are built.
+
 ## [0.13.0] - corrected Kramers-Kronig models
 
 **Results change** for `TaucLorentz`, `CodyLorentz`, `UBF` and `BSplineEps`:
