@@ -114,6 +114,8 @@ impl MaterialSpec {
             }
             "CauchyUrbach" => {
                 let v = req_float(p, m, &["A", "B", "C", "alpha0", "Eu", "lambda_g"])?;
+                crate::materials::common::urbach_energy_check(v[4])
+                    .map_err(|e| format!("CauchyUrbach: {e}"))?;
                 crate::materials::cauchy::cauchy_urbach_nk(w, v[0], v[1], v[2], v[3], v[4], v[5])
             }
             "Sellmeier" => {
@@ -134,6 +136,8 @@ impl MaterialSpec {
                         "B1", "C1", "B2", "C2", "B3", "C3", "alpha0", "Eu", "lambda_g",
                     ],
                 )?;
+                crate::materials::common::urbach_energy_check(v[7])
+                    .map_err(|e| format!("SellmeierUrbach: {e}"))?;
                 let out = crate::materials::sellmeier::sellmeier_urbach_nk(
                     w, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8],
                 );
@@ -671,6 +675,27 @@ mod tests {
         ] {
             let msg = eval(k_wl, k).unwrap_err();
             assert!(msg.contains("same wavelengths as n_data"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_negative_urbach_energy_is_refused() {
+        let eval = |m: &str, eu: f64| {
+            let mut p = match m {
+                "CauchyUrbach" => serde_json::json!({"A": 1.5, "B": 0.01, "C": 0.0}),
+                "SellmeierUrbach" => serde_json::json!({"B1": 1.4, "C1": 0.01, "B2": 0.6,
+                    "C2": 0.02, "B3": 0.0, "C3": 0.0}),
+                _ => serde_json::json!({"Eg": 1.64, "Et": 1.8, "osc": [[3.4, 60.0, 2.4, 1.0]]}),
+            };
+            p["alpha0"] = 1e3.into();
+            p["lambda_g"] = 400.0.into();
+            p["Eu"] = eu.into();
+            spec(m, p).evaluate(&[900.0])
+        };
+        for m in ["CauchyUrbach", "SellmeierUrbach", "CodyLorentz"] {
+            assert!(eval(m, 0.05).is_ok() && eval(m, 0.0).is_ok(), "{m}");
+            let msg = eval(m, -0.05).unwrap_err();
+            assert!(msg.contains(m) && msg.contains("Eu must be >= 0"), "{msg}");
         }
     }
 

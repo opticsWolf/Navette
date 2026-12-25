@@ -15,7 +15,7 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 use num_complex::Complex64;
 use rayon::prelude::*;
 
-use crate::materials::common::PAR_THRESHOLD;
+use crate::materials::common::{PAR_THRESHOLD, urbach_energy_check};
 use crate::materials::kk;
 use crate::materials::units::energy_ev;
 
@@ -85,7 +85,8 @@ pub fn eps2_multi(energies: &[f64], eg: f64, et: f64, eu: f64, osc: ArrayView2<f
 /// Cody–Lorentz complex refractive index. `wavelength_nm` in nm.
 ///
 /// Returns `Err` if any target energy lies outside the KK grid
-/// [`kk::GRID_MIN`, `kk::GRID_MAX`] (the binding maps this to `ValueError`).
+/// [`kk::GRID_MIN`, `kk::GRID_MAX`], or if `eu` is negative (the binding maps
+/// this to `ValueError`).
 pub fn cody_lorentz_nk(
     wavelength_nm: ArrayView1<f64>,
     eg: f64,
@@ -94,6 +95,7 @@ pub fn cody_lorentz_nk(
     osc: ArrayView2<f64>,
     eps_inf: f64,
 ) -> Result<Array1<Complex64>, String> {
+    urbach_energy_check(eu)?;
     let e_full = kk::energy_grid();
     let eps2_full = eps2_multi(&e_full, eg, et, eu, osc);
     let eps1_full = kk::kk_fft(&eps2_full, eps_inf);

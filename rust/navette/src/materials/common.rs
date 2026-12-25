@@ -33,6 +33,16 @@ where
     }
 }
 
+/// Refuse an Urbach energy that is not a width: with a negative `Eu` the tail
+/// grows exponentially below the gap instead of fading. `Eu = 0` is allowed and
+/// means no tail; `-0.0` is not, because it divides to the wrong infinity.
+pub fn urbach_energy_check(eu: f64) -> Result<(), String> {
+    if eu.is_nan() || eu.is_sign_negative() {
+        return Err(format!("Eu must be >= 0, got {eu}"));
+    }
+    Ok(())
+}
+
 /// Urbach exponential band-tail extinction coefficient k(λ).
 ///
 /// Faithful port of `compute_urbach_k_part`:
@@ -40,6 +50,7 @@ where
 ///   k(λ) = α₀ · exp((E − E_g)/E_u) · λ_m / (4π)   for  E < E_g,  else 0.
 ///
 /// `wavelength_nm` is the user grid; `alpha0` [1/cm], `eu` [eV], `lambda_g` [nm].
+/// Run [`urbach_energy_check`] on user input first.
 #[inline]
 pub(crate) fn urbach_k(wavelength_nm: f64, alpha0: f64, eu: f64, lambda_g: f64) -> f64 {
     let e = energy_ev(wavelength_nm);
@@ -56,4 +67,21 @@ pub(crate) fn urbach_k(wavelength_nm: f64, alpha0: f64, eu: f64, lambda_g: f64) 
 /// when we need `Send` data to release the GIL).
 pub fn to_owned(v: ArrayView1<f64>) -> Array1<f64> {
     v.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urbach_energy_must_not_be_negative() {
+        for eu in [0.0, f64::MIN_POSITIVE, 0.05] {
+            assert!(urbach_energy_check(eu).is_ok());
+            // The tail fades from the gap (400 nm) into the transparent side.
+            assert!(urbach_k(900.0, 1e3, eu, 400.0) <= urbach_k(500.0, 1e3, eu, 400.0));
+        }
+        for eu in [-0.05, -0.0, f64::NEG_INFINITY, f64::NAN] {
+            assert!(urbach_energy_check(eu).is_err(), "{eu}");
+        }
+    }
 }

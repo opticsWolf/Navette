@@ -359,6 +359,8 @@ that replaces the run's global clamp for films of that material.
   `interpolation_type_k` values other than `"linear"` are refused, and
   `k_data` must use the same wavelengths as `n_data`.
 - Cauchy/Sellmeier polynomial coefficients carry µm, not nm.
+- `CauchyUrbach`, `SellmeierUrbach` and `CodyLorentz` need `Eu >= 0`; 0 means
+  no Urbach tail.
 - `BSplineEps` needs at least four energies; `UBF` needs `Eu > 0`, `Eg >= 0`
   and `0 <= gamma <= 3.9` (ε₁ does not exist from 4 on). Start a fit of
   `gamma` well below 3.9: n changes so steeply near it that the fit can end in
