@@ -360,7 +360,10 @@ that replaces the run's global clamp for films of that material.
   `k_data` must use the same wavelengths as `n_data`.
 - Cauchy/Sellmeier polynomial coefficients carry µm, not nm.
 - `CauchyUrbach`, `SellmeierUrbach` and `CodyLorentz` need `Eu >= 0`; 0 means
-  no Urbach tail.
+  no Urbach tail. Start a fit of `Eu` at a realistic value such as 0.05: at or
+  very near 0 the tail has almost no slope, and a least-squares fit can stay
+  there. Rust code that calls `cauchy_urbach_nk` or `sellmeier_urbach_nk`
+  directly must run `materials::common::urbach_energy_check` itself.
 - `BSplineEps` needs at least four energies; `UBF` needs `Eu > 0`, `Eg >= 0`
   and `0 <= gamma <= 3.9` (ε₁ does not exist from 4 on). Start a fit of
   `gamma` well below 3.9: n changes so steeply near it that the fit can end in

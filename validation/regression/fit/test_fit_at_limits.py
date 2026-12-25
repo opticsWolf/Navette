@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Fits at a value the engine refuses to go beyond.
 
-``UBF`` refuses ``Eg`` below 0 and ``gamma`` outside 0 to 3.9. At 90 degrees any positive ``angle_offset`` is refused while the curve has a
+``UBF`` refuses ``Eg`` below 0 and ``gamma`` outside 0 to 3.9, and the models with
+an Urbach tail refuse ``Eu`` below 0. At 90 degrees any positive ``angle_offset`` is refused while the curve has a
 clear slope below, so the slope there must come from the allowed side.
 """
 import numpy as np
@@ -97,3 +98,21 @@ def test_the_default_bounds_of_ubf_are_the_limits_of_the_model():
     bounds = {p.addr.split(".")[-1]: (p.lb, p.ub) for p in report.parameters}
     assert bounds["gamma"] == (0.0, 3.9)
     assert bounds["Eg"][0] == 0.0
+
+
+@pytest.mark.parametrize("jacobian", ["analytic", "fd"])
+@pytest.mark.parametrize("lb", [None, 0.0, -1.0], ids=["default", "zero", "negative"])
+def test_a_cody_lorentz_fit_may_drive_eu_to_zero(lb, jacobian):
+    """The slope probe below 0 made the tail infinite, and the fit ended in a
+    PanicException, with the default bounds too."""
+    def spec(eu, eg=1.64):
+        return {"model": "CodyLorentz", "params": {
+            "Eg": eg, "Et": 1.8, "Eu": eu, "osc": [[3.4, 60.0, 2.4, 1.0]]}}
+
+    nk = evaluate(spec(0.0), WL)
+    data = [fitting.NkDataset("m", "film", WL, {"n": (nk.real, 1e-3), "k": (nk.imag, 1e-3)})]
+    free = [fitting.Parameter("material[film].Eu", lb=lb, ub=1.0),
+            fitting.Parameter("material[film].Eg", lb=1.2, ub=2.2)]
+    fitted, _ = fitting.fit_dispersion(spec(0.05, 1.67), data, free, lsq={"jacobian": jacobian})
+    assert np.abs(evaluate(fitted, WL) - nk).max() < 1e-6
+    assert 0.0 <= fitted["params"]["Eu"] < 1e-2
