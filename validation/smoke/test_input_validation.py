@@ -516,3 +516,64 @@ def test_the_native_solver_is_still_permissive():
                     thicknesses=_D, angles_deg=np.asarray(_ANG, dtype=float))
     out = solver.solve(solver_rt_request(pol="s"))
     assert out  # it answers; interpreting the answer is the caller's problem
+
+
+# --------------------------------------------------------------------------
+# Table materials: n and k share one grid
+# --------------------------------------------------------------------------
+
+_TAB_WL = [400.0, 600.0, 800.0]
+
+
+def _table(n_data, k_data=None):
+    from navette.materials import MaterialSpec, evaluate
+
+    params = {"n_data": n_data}
+    if k_data is not None:
+        params["k_data"] = k_data
+    return evaluate(MaterialSpec("Table", params), np.array([600.0]))
+
+
+@pytest.mark.parametrize("k_wl, k", [
+    ([500.0, 700.0, 900.0], [0.3, 0.2, 0.1]),   # was read on the n grid
+    ([400.0, 800.0], [0.3, 0.1]),               # was a PanicException
+], ids=["same_length", "other_length"])
+def test_table_refuses_k_on_another_grid(k_wl, k):
+    with pytest.raises(ValueError, match="same wavelengths as n_data"):
+        _table((_TAB_WL, [1.6, 1.5, 1.4]), (k_wl, k))
+
+
+@pytest.mark.parametrize("n_data, k_data, message", [
+    (([600.0], [1.5]), None, "at least 2 grid points"),
+    ((_TAB_WL, [1.6, 1.5]), None, "grid/n length mismatch"),
+    ((_TAB_WL, [1.6, 1.5, 1.4]), (_TAB_WL, [0.3, 0.2]), "grid/k length mismatch"),
+], ids=["one_point", "short_n", "short_k"])
+def test_malformed_table_is_a_value_error(n_data, k_data, message):
+    """These reached an assert in the kernel and came back as PanicException,
+    which ``except Exception`` does not catch."""
+    with pytest.raises(ValueError, match=message):
+        _table(n_data, k_data)
+
+
+def test_the_bundled_example_library_evaluates():
+    """Its SiO2 table had two k points for five n points, and asked for a
+    spline, which the engine refuses."""
+    from pathlib import Path
+
+    import navette.config
+    from navette.config.loader import load_material_library
+    from navette.materials import evaluate
+
+    wl = np.array([400.0, 550.0, 800.0])
+    path = Path(navette.config.__file__).with_name("excample_materials.yaml")
+    library = load_material_library(path, wl)
+    assert set(library._dict) == {"L", "H"}
+    np.testing.assert_allclose(
+        evaluate(library._dict["L"], wl), [1.470, 1.4625, 1.453], rtol=1e-12)
+    assert np.isfinite(evaluate(library._dict["H"], wl)).all()
+
+
+def test_table_accepts_a_k_grid_that_went_through_float32():
+    wl = [400.1, 600.3, 800.7]
+    got = _table((wl, [1.5, 1.5, 1.5]), (np.float32(wl), [0.2, 0.2, 0.2]))
+    np.testing.assert_allclose(got, 1.5 + 0.2j)

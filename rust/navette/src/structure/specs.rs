@@ -79,7 +79,11 @@ impl MaterialSpec {
                 let (gw, nv) = req_table(p, m, "n_data")?;
                 let kv = match p.get("k_data") {
                     None => None,
-                    Some(_) => Some(req_table(p, m, "k_data")?.1),
+                    Some(_) => {
+                        let (kw, kv) = req_table(p, m, "k_data")?;
+                        crate::materials::table::table_k_grid_check(&gw, &kw)?;
+                        Some(kv)
+                    }
                 };
                 for key in ["interpolation_type_n", "interpolation_type_k"] {
                     if let Some(Value::String(s)) = p.get(key)
@@ -90,12 +94,11 @@ impl MaterialSpec {
                         ));
                     }
                 }
-                if gw.len() < 2 {
-                    return Err(format!(
-                        "table_nk needs at least 2 grid points, got {}",
-                        gw.len()
-                    ));
-                }
+                crate::materials::table::table_shape_check(
+                    gw.len(),
+                    nv.len(),
+                    kv.as_ref().map(Vec::len),
+                )?;
                 crate::materials::table::table_nk(
                     w,
                     Array1::from_vec(gw).view(),
@@ -648,6 +651,26 @@ mod tests {
             let s = spec(model, params.clone());
             let got = s.evaluate(&WL).unwrap_or_else(|e| panic!("{model}: {e}"));
             close(&got, want);
+        }
+    }
+
+    #[test]
+    fn table_refuses_a_k_grid_that_is_not_the_n_grid() {
+        let eval = |k_wl: &[f64], k: &[f64]| {
+            let v = serde_json::json!({
+                "n_data": [[400., 600., 800.], [1.6, 1.5, 1.4]], "k_data": [k_wl, k]});
+            let params = v.as_object().unwrap().clone().into_iter().collect();
+            MaterialSpec::new("Table", params).evaluate(&[600.0])
+        };
+        let ok = eval(&[400., 600., 800.], &[0.3, 0.2, 0.1]).unwrap();
+        assert_eq!(ok[0], Complex64::new(1.5, 0.2));
+        // Same length used to pass silently, another length used to panic.
+        for (k_wl, k) in [
+            (&[500., 700., 900.][..], &[0.3, 0.2, 0.1][..]),
+            (&[400., 800.], &[0.3, 0.1]),
+        ] {
+            let msg = eval(k_wl, k).unwrap_err();
+            assert!(msg.contains("same wavelengths as n_data"), "{msg}");
         }
     }
 
