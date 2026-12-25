@@ -122,6 +122,10 @@ pub fn sellmeier_nk(
 }
 
 /// Sellmeier dispersion with an Urbach absorption tail on k.
+///
+/// `eu` is not checked here: a negative value gives a tail that grows below the
+/// gap. Run [`urbach_energy_check`](crate::materials::common::urbach_energy_check)
+/// on user input first.
 #[allow(clippy::too_many_arguments)]
 pub fn sellmeier_urbach_nk(
     wavelength_nm: ArrayView1<f64>,
