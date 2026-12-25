@@ -605,3 +605,13 @@ def test_table_accepts_a_k_grid_that_went_through_float32():
     wl = [400.1, 600.3, 800.7]
     got = _table((wl, [1.5, 1.5, 1.5]), (np.float32(wl), [0.2, 0.2, 0.2]))
     np.testing.assert_allclose(got, 1.5 + 0.2j)
+
+
+@pytest.mark.parametrize("eu", [0.0, -0.1])
+def test_ubf_refuses_an_eu_that_is_not_positive(eu):
+    """``Eu = 0`` divided by zero before the check could name it."""
+    from navette.materials import MaterialSpec, evaluate
+
+    osc = dict(Eg=3.2, Ec=4.2, Eu=eu, A=50.0, Gamma=1.5, gamma=1.0)
+    with pytest.raises(ValueError, match="oscillator 0: Eu must be > 0"):
+        evaluate(MaterialSpec("UBF", {"osc": [osc]}), np.array([600.0]))
