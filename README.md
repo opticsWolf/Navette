@@ -10,14 +10,20 @@
 
 **Navette** is a high-performance, physically rigorous 1D optical engine designed for the simulation of light propagation in stratified media. Built on a modern **Scattering Matrix (S-matrix)** architecture, it offers a numerically stable and vectorized alternative to traditional Transfer Matrix Methods (TMM).
 
-> **Upgrading to 0.13.0.** The n of `TaucLorentz`, `CodyLorentz`, `UBF`
+> **Upgrading to 0.13.1.** A `Table` material whose `k_data` uses other
+> wavelengths than its `n_data` now raises an error, also when it is loaded
+> from a file. Earlier versions ignored the `k_data` wavelengths and could
+> return wrong k values. Resample one table onto the other's wavelengths; see
+> [Measured tables](docs/materials-dispersion-usage.md#measured-tables).
+
+> **Upgrading from 0.12.3 or earlier.** The n of `TaucLorentz`, `CodyLorentz`, `UBF`
 > and `BSplineEps` is corrected (issue #8) and therefore differs from
 > 0.12.3, also when nested in an EMA or `Roughness` spec. Parameters from
 > the literature stay valid. Parameters **fitted** with 0.12.3 or earlier
 > absorbed the error and must be converted (`convert_kk`,
 > `convert_kk_document`; see [docs/fitting.md](docs/fitting.md) section 5)
 > or refitted. The converter is temporary and planned for removal in
-> 0.15.0. Files with these models saved by 0.13.0 cannot be read by 0.12.3 or
+> 0.15.0. Files with these models saved by 0.13 cannot be read by 0.12.3 or
 > earlier. Details:
 > [issue #8](https://github.com/opticsWolf/Navette/issues/8).
 
@@ -130,7 +136,8 @@ Navette goes beyond simple Fresnel equations to provide research-grade accuracy:
 - **Ellipsometric Rigor**: Outputs (Ψ,Δ) parameters that strictly follow the **Azzam & Bashara** convention, ensuring direct compatibility with commercial ellipsometers (e.g., Woollam, Horiba).
 
 - **Dispersion Models as Data**: A material is a `model` name plus plain
-  params — nineteen of them, from `Konstant` and `Table` (measured nk) through
+  params — nineteen of them, from `Konstant` and `Table` (measured n and k on
+  one shared wavelength grid) through
   `Cauchy` / `Sellmeier` (each with an Urbach tail), `Lorentz`, `Drude`,
   `DrudeLorentz`, `CodyLorentz`, four `ForouhiBloomer` variants,
   `TaucLorentz` and `UBF`, to the free-form `PointWise`, `Spline` and
@@ -336,6 +343,10 @@ Run this once per clone so `git blame` skips the tree-wide reformat commit
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
+> **On Windows, do not build with Rust 1.101.0.** That compiler crashes on the
+> `numpy` crate in release mode. Use 1.100.1; CI and the release wheels are
+> pinned to it. Installing the wheel from PyPI is not affected.
+
 > **Always pass `--release`.** Plain `maturin develop` builds with the `dev`
 > profile: the extension imports and computes correctly, but runs several
 > times slower, so every timing taken against it is meaningless. This is not
@@ -375,6 +386,13 @@ silently accept); `orjson` is optional, not a dependency, and is installed
 with `pip install navette[fast]`. `fit()` and `evaluate()` do not use it.
 `save()` stays on the standard library writer, so saved files are
 byte-stable.
+
+Material specs can be evaluated from both sides: Python's `evaluate` and
+Rust's `MaterialSpec::evaluate`, which fits and synthesis use. Both check
+`Table` data before it reaches the kernel and refuse it with the same
+messages. The kernel itself, `materials::table::table_nk`, assumes checked
+input and panics on wrong lengths; Rust callers that use it directly run
+`table_shape_check` first.
 
 The incidence angle follows the same split. The Rust `Solver` accepts an
 angle grid as `Radians`, or as both `sin θ` and `cos θ`. What precision is
@@ -436,11 +454,13 @@ Release automation: tag `vX.Y.Z` (must match `pyproject.toml`, workspace
 `Cargo.toml`, its internal `navette` dependency, `__about__.py` and both
 `Cargo.lock` entries — all six enforced by CI) →
 `.github/workflows/release.yml`
-builds wheels (Linux/Windows/macOS) and publishes to PyPI (trusted
-publisher) + crates.io (token), leaf crates first.
+builds wheels (Linux/Windows/macOS) and, once all three are built, publishes
+to PyPI (trusted publisher) and the `navette` crate to crates.io (token). The
+wheels are built with a pinned Rust version, the same as the `python` job in
+`ci.yml`; change the two together.
 
 ```powershell
-maturin build --release   # -> target/wheels/navette-0.13.0-*.whl (single wheel, all engines)
+maturin build --release   # -> target/wheels/navette-0.13.1-*.whl (single wheel, all engines)
 ```
 
 There is a seventh site the gate does not see: the wheel filename in the

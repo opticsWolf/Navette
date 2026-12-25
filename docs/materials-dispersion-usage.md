@@ -69,7 +69,7 @@ What holds for every model:
 | `Table` | `n_data` = `(wavelengths, values)`, optional `k_data`, `n_factor`, `k_factor` | Measured nk. Interpolation is **linear only**; `k_data` must use **the same wavelengths as `n_data`**; anything else raises `ValueError`. |
 | `Cauchy` | `A`, `B`, `C` | `n = A + B/λ² + C/λ⁴` with λ in µm. k = 0. |
 | `CauchyUrbach` | `A`, `B`, `C`, `alpha0` (1/cm), `Eu` (eV), `lambda_g` (nm) | Cauchy `n` with an Urbach tail for energies below the gap (λ > `lambda_g`). |
-| `Sellmeier` | `B1`…`B3`, `C1`…`C3` | Up to three terms; `C` in µm², λ in µm. k = 0. |
+| `Sellmeier` | `B1`…`B3`, `C1`…`C3` | Up to three terms, but all six values are required: set unused ones to 0. `C` in µm², λ in µm. k = 0. |
 | `SellmeierUrbach` | same six, plus the three Urbach params | Sellmeier `n` with the same tail. |
 | `Lorentz` | `osc` = `[(E0, Γ, f)]` in eV, `epsilon_inf` | Bound transitions; ε is the analytic oscillator sum. |
 | `Drude` | `omega_p`, `gamma`, `epsilon_inf` (eV) | Free carriers; one term, no interband structure. |
@@ -180,10 +180,14 @@ expected Drude behaviour, not a units error.
 
 ## Measured tables
 
-`Table` takes measured data as two `(wavelengths, values)` pairs. The `k`
-table must hold one value per `n` grid point — the kernel pairs them
-positionally — so a `k` measurement taken on a different grid has to be
-resampled onto the `n` grid first. Interpolation is linear only; a
+`Table` takes measured data as two `(wavelengths, values)` pairs with at least
+two points. Both must use the same wavelengths (equal to within 1e-6,
+relative), so a `k` measurement taken on a different grid has to be resampled
+onto the `n` grid first, for example with
+`np.interp(wl_n, wl_k, k)`. Anything else raises `ValueError`. Up to 0.13.0
+the `k_data` wavelengths were ignored: a `k` table on another grid with the
+same number of points gave wrong k values without a message.
+Interpolation is linear only; a
 spline-fitted table is resampled offline, and a non-linear
 `interpolation_type_n`/`interpolation_type_k` is refused rather than
 silently reinterpreted.
@@ -315,7 +319,9 @@ accepts **six** models only — `Konstant`, `TableMaterial`, `Cauchy`,
 `Table`) and the tabulated data in the entry's `n_data`/`k_data` keys. Any
 other model is refused at construction (`Unknown model: …`), and oscillator
 models belong on the `MaterialSpec`/`evaluate` surface above, not in a
-library file.
+library file. The rules for `Table` apply here too: `n_data` and `k_data` need
+the same wavelengths, and interpolation is linear.
+`src/navette/config/excample_materials.yaml` is a small library to start from.
 
 ```python
 import numpy as np
