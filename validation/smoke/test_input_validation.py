@@ -555,6 +555,24 @@ def test_malformed_table_is_a_value_error(n_data, k_data, message):
         _table(n_data, k_data)
 
 
+def test_the_bundled_example_library_evaluates():
+    """Its SiO2 table had two k points for five n points, and asked for a
+    spline, which the engine refuses."""
+    from pathlib import Path
+
+    import navette.config
+    from navette.config.loader import load_material_library
+    from navette.materials import evaluate
+
+    wl = np.array([400.0, 550.0, 800.0])
+    path = Path(navette.config.__file__).with_name("excample_materials.yaml")
+    library = load_material_library(path, wl)
+    assert set(library._dict) == {"L", "H"}
+    np.testing.assert_allclose(
+        evaluate(library._dict["L"], wl), [1.470, 1.4625, 1.453], rtol=1e-12)
+    assert np.isfinite(evaluate(library._dict["H"], wl)).all()
+
+
 def test_table_accepts_a_k_grid_that_went_through_float32():
     wl = [400.1, 600.3, 800.7]
     got = _table((wl, [1.5, 1.5, 1.5]), (np.float32(wl), [0.2, 0.2, 0.2]))

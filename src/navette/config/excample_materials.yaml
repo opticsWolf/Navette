@@ -6,12 +6,12 @@ materials:
       wavelengths: [400, 500, 600, 700, 800]
       values: [1.470, 1.465, 1.460, 1.456, 1.453]
     k_data:
-      wavelengths: [400, 800]
-      values: [0, 0]
+      wavelengths: [400, 500, 600, 700, 800]  # the same as n_data
+      values: [0, 0, 0, 0, 0]
     params:
       n_factor: 1.0
       k_factor: 1.0
-      interpolation_type_n: "spline"
+      interpolation_type_n: "linear"
 
   - name: "Ta2O5"
     code: "H"
@@ -21,3 +21,5 @@ materials:
       C1: 0.01
       B2: 0.65
       C2: 0.025
+      B3: 0.0
+      C3: 0.0
